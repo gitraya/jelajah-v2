@@ -44,7 +44,9 @@ class IsChecklistItemAccessible(permissions.BasePermission):
                         checklist_item = view.get_object()
                         return checklist_item.assigned_to and checklist_item.assigned_to.user == user
                     elif view.action == 'create':
-                        assigned_to_id = request.data.get('assigned_to')
-                        return assigned_to_id == member.id
+                        # The serializer field is `assigned_to_id`; compare as strings
+                        # since the request carries the UUID as text.
+                        assigned_to_id = request.data.get('assigned_to_id')
+                        return assigned_to_id is not None and str(assigned_to_id) == str(member.id)
         
         return False

@@ -14,6 +14,7 @@ from django.contrib.auth.tokens import default_token_generator
 from .models import Trip, TripStatus, MemberStatus, TripMember, Tag, SavedTrip, TripReview
 from .serializers import TripSerializer, TripMemberSerializer, TagSerializer, TripCoverSerializer, TripReviewSerializer
 from .permissions import IsTripAccessible, IsMemberAccessible
+from backend.permissions import IsStatisticAccessible
 from .services import duplicate_trip
 from expenses.models import ExpenseSplit
 from itineraries.models import ItineraryItem
@@ -314,7 +315,9 @@ class TripMemberStatisticsView(generics.RetrieveAPIView):
     """
     View to get statistics of trip members by their status
     """
-    permission_classes = [IsAuthenticated, IsTripAccessible]
+    # IsTripAccessible only has object-level rules, which a plain get() never
+    # triggers; IsStatisticAccessible checks the trip from the URL.
+    permission_classes = [IsAuthenticated, IsStatisticAccessible]
 
     def get(self, request, trip_id=None):
         total = TripMember.objects.filter(trip_id=trip_id).count()
@@ -350,7 +353,7 @@ class TripItinerarySummaryView(generics.RetrieveAPIView):
     """
     View to get itinerary summary for a trip
     """
-    permission_classes = [IsTripAccessible]
+    permission_classes = [IsStatisticAccessible]
     queryset = Trip.objects.all()
 
     def get(self, request, trip_id=None):
