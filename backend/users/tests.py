@@ -690,3 +690,146 @@ class PasswordResetTests(TestCase):
         fresh_client = APIClient()
         refreshed = fresh_client.post(reverse("token_refresh"), {"refresh": old_refresh}, format="json")
         self.assertEqual(refreshed.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class AuthCookieFlowTests(TestCase):
+    """Login → authenticated request → refresh → logout, over the HTTP-only cookies only."""
+
+    ACCESS = settings.SIMPLE_JWT["AUTH_COOKIE"]
+    REFRESH = settings.SIMPLE_JWT["AUTH_COOKIE_REFRESH"]
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.user = User.objects.create_user(email="flow@example.com", password="Flow12#$pw", first_name="Flow")
+
+    def login(self, password="Flow12#$pw"):
+        return self.client.post(
+            reverse("token_obtain_pair"), {"email": "flow@example.com", "password": password}, format="json"
+        )
+
+    def test_login_sets_http_only_cookies_and_keeps_tokens_out_of_the_body(self):
+        response = self.login()
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        for name in (self.ACCESS, self.REFRESH):
+            with self.subTest(cookie=name):
+                cookie = response.cookies[name]
+                self.assertTrue(cookie.value)
+                self.assertTrue(cookie["httponly"])
+                self.assertTrue(cookie["secure"])
+                self.assertEqual(cookie["samesite"], "None")
+        self.assertNotIn("access", response.data)
+        self.assertNotIn("refresh", response.data)
+
+    def test_wrong_password_is_rejected_without_cookies(self):
+        response = self.login(password="Wrong12#$pw")
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertNotIn(self.ACCESS, response.cookies)
+
+    def test_inactive_user_cannot_log_in(self):
+        self.user.is_active = False
+        self.user.save()
+        self.assertEqual(self.login().status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_me_requires_auth_and_works_with_the_access_cookie(self):
+        self.assertEqual(self.client.get(reverse("user_detail")).status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.login()  # the test client keeps the response cookies
+        response = self.client.get(reverse("user_detail"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["email"], "flow@example.com")
+        self.assertNotIn("password", response.data)
+
+    def test_tampered_access_cookie_is_rejected(self):
+        self.login()
+        self.client.cookies[self.ACCESS] = self.client.cookies[self.ACCESS].value[:-4] + "abcd"
+        self.assertEqual(self.client.get(reverse("user_detail")).status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_refresh_rotates_the_cookie_pair_and_retires_the_old_refresh_token(self):
+        self.login()
+        old_refresh = self.client.cookies[self.REFRESH].value
+
+        response = self.client.post(reverse("token_refresh"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        new_refresh = response.cookies[self.REFRESH].value
+        self.assertNotEqual(new_refresh, old_refresh)
+        self.assertTrue(response.cookies[self.ACCESS].value)
+
+        # BLACKLIST_AFTER_ROTATION: replaying the old refresh token fails.
+        replay = APIClient().post(reverse("token_refresh"), {"refresh": old_refresh}, format="json")
+        self.assertEqual(replay.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_refresh_without_any_token_fails(self):
+        response = self.client.post(reverse("token_refresh"))
+        self.assertIn(response.status_code, (status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED))
+
+    def test_logout_clears_cookies_and_blacklists_the_refresh_token(self):
+        self.login()
+        refresh = self.client.cookies[self.REFRESH].value
+
+        response = self.client.post(reverse("token_blacklist"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        for name in (self.ACCESS, self.REFRESH):
+            with self.subTest(cookie=name):
+                self.assertEqual(response.cookies[name].value, "")
+        replay = APIClient().post(reverse("token_refresh"), {"refresh": refresh}, format="json")
+        self.assertEqual(replay.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_me_update_cannot_change_email_password_or_staff_flags(self):
+        self.client.force_authenticate(self.user)
+        self.client.patch(
+            reverse("user_detail"),
+            {"first_name": "Renamed", "password": "Hacked12#$", "is_staff": True, "is_superuser": True},
+            format="json",
+        )
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "Renamed")
+        self.assertTrue(self.user.check_password("Flow12#$pw"))
+        self.assertFalse(self.user.is_staff)
+        self.assertFalse(self.user.is_superuser)
+
+
+class RegisterSecurityTests(TestCase):
+    """Registration must not let a caller pick privileges or skip password rules."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def payload(self, **overrides):
+        data = {
+            "email": "new@example.com",
+            "password": "Test12#$",
+            "password2": "Test12#$",
+            "first_name": "New",
+        }
+        data.update(overrides)
+        return data
+
+    def test_weak_password_is_rejected(self):
+        for weak in ("short1!", "alllowercase1!", "NoDigits!!", "NoSpecial123"):
+            with self.subTest(password=weak):
+                response = self.client.post(
+                    reverse("register"), self.payload(password=weak, password2=weak), format="json"
+                )
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(User.objects.filter(email="new@example.com").exists())
+
+    def test_cannot_register_as_staff(self):
+        self.client.post(reverse("register"), self.payload(is_staff=True, is_superuser=True), format="json")
+
+        user = User.objects.get(email="new@example.com")
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+        self.assertTrue(user.check_password("Test12#$"))
+
+    def test_duplicate_email_is_rejected(self):
+        User.objects.create_user(email="new@example.com", password="Test12#$")
+        response = self.client.post(reverse("register"), self.payload(), format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

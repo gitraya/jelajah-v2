@@ -603,3 +603,333 @@ class TripReviewTests(APITestCase):
         self.assertEqual(by_id[str(self.public_trip.id)]["reviews_count"], 3)
         self.assertEqual(by_id[str(self.private_trip.id)]["reviews_count"], 0)
         self.assertIsNone(by_id[str(self.private_trip.id)]["rating_avg"])
+
+
+# ---------------------------------------------------------------------------
+# Access control on the trip hub. Every other domain trusts these checks.
+# ---------------------------------------------------------------------------
+
+from unittest.mock import patch
+
+from backend.scenarios import TripRolesMixin
+
+
+class TripAccessMatrixTests(TripRolesMixin, APITestCase):
+    """Who can read, list, edit and delete a private trip."""
+
+    def detail_url(self, trip=None):
+        return reverse("trip-detail", kwargs={"pk": (trip or self.trip).id})
+
+    def test_private_trip_readable_only_by_owner_and_accepted_members(self):
+        self.assert_read_access(self.detail_url(), allowed={"owner", "co_organizer", "member"})
+
+    def test_public_trip_readable_by_everyone(self):
+        self.trip.is_public = True
+        self.trip.save()
+        self.assert_read_access(self.detail_url(), allowed=set(self.users))
+
+    def test_deleted_trip_is_not_readable_even_by_its_owner(self):
+        self.trip.status = TripStatus.DELETED
+        self.trip.is_public = True
+        self.trip.save()
+        self.assert_read_access(self.detail_url(), allowed=set())
+
+    def test_list_only_shows_trips_the_user_can_read(self):
+        other = Trip.objects.create(
+            owner=self.stranger, title="Stranger Private", destination="X",
+            start_date=date.today() + timedelta(days=3), end_date=date.today() + timedelta(days=4),
+        )
+        public = Trip.objects.create(
+            owner=self.stranger, title="Stranger Public", destination="X", is_public=True,
+            start_date=date.today() + timedelta(days=3), end_date=date.today() + timedelta(days=4),
+        )
+
+        def listed(user):
+            self.as_user(user)
+            return {row["id"] for row in self.client.get(reverse("trip-list")).data}
+
+        self.assertEqual(listed(self.member), {str(self.trip.id)})
+        self.assertNotIn(str(self.trip.id), listed(self.pending))
+        self.assertEqual(listed(self.stranger), {str(other.id), str(public.id)})
+        self.assertEqual(listed(None), {str(public.id)})
+
+    def test_create_requires_auth_and_makes_the_creator_accepted_organizer(self):
+        data = {
+            "title": "New Trip", "destination": "Lombok",
+            "start_date": (date.today() + timedelta(days=5)).isoformat(),
+            "end_date": (date.today() + timedelta(days=7)).isoformat(),
+        }
+        self.assertDenied(self.client.post(reverse("trip-list"), data, format="json"))
+
+        self.as_user(self.stranger)
+        response = self.client.post(reverse("trip-list"), {**data, "owner": str(self.owner.id)}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        trip = Trip.objects.get(id=response.data["id"])
+        self.assertEqual(trip.owner, self.stranger)
+        membership = trip.trip_members.get(user=self.stranger)
+        self.assertEqual((membership.role, membership.status), (MemberRole.ORGANIZER, MemberStatus.ACCEPTED))
+
+    def test_create_rejects_past_or_inverted_dates(self):
+        self.as_user(self.stranger)
+        for start, end in ((-2, 3), (5, 5), (6, 4)):
+            with self.subTest(start=start, end=end):
+                response = self.client.post(reverse("trip-list"), {
+                    "title": "Bad", "destination": "X",
+                    "start_date": (date.today() + timedelta(days=start)).isoformat(),
+                    "end_date": (date.today() + timedelta(days=end)).isoformat(),
+                }, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_only_owner_and_organizers_can_edit(self):
+        for role, allowed in (("owner", True), ("co_organizer", True), ("member", False),
+                              ("pending", False), ("stranger", False), ("anonymous", False)):
+            with self.subTest(role=role):
+                self.as_user(self.users[role])
+                response = self.client.patch(self.detail_url(), {"title": f"By {role}"}, format="json")
+                self.trip.refresh_from_db()
+                if allowed:
+                    self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+                    self.assertEqual(self.trip.title, f"By {role}")
+                else:
+                    self.assertDenied(response)
+                    self.assertNotEqual(self.trip.title, f"By {role}")
+
+    def test_edit_cannot_transfer_ownership(self):
+        self.as_user(self.co_organizer)
+        self.client.patch(self.detail_url(), {"owner": str(self.co_organizer.id)}, format="json")
+        self.trip.refresh_from_db()
+        self.assertEqual(self.trip.owner, self.owner)
+
+    def test_member_spots_cannot_drop_below_accepted_members(self):
+        self.as_user(self.owner)
+        response = self.client.patch(self.detail_url(), {"member_spots": 2}, format="json")  # 3 accepted
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_only_owner_can_delete_and_delete_is_soft(self):
+        for role in ("co_organizer", "member", "stranger", "anonymous"):
+            with self.subTest(role=role):
+                self.as_user(self.users[role])
+                self.assertDenied(self.client.delete(self.detail_url()))
+        self.trip.refresh_from_db()
+        self.assertNotEqual(self.trip.status, TripStatus.DELETED)
+
+        self.as_user(self.owner)
+        response = self.client.delete(self.detail_url())
+        self.assertIn(response.status_code, (status.HTTP_200_OK, status.HTTP_204_NO_CONTENT))
+        self.trip.refresh_from_db()
+        self.assertEqual(self.trip.status, TripStatus.DELETED)
+        self.assertTrue(Trip.objects.filter(id=self.trip.id).exists())
+
+
+@patch("trips.views.send_templated_email")
+class TripMemberAccessTests(TripRolesMixin, APITestCase):
+    """/api/trips/<id>/members/items/: membership is what grants access to everything else."""
+
+    def list_url(self, trip=None):
+        return reverse("trip-member-list", kwargs={"trip_id": (trip or self.trip).id})
+
+    def detail_url(self, membership):
+        return reverse("trip-member-detail", kwargs={"trip_id": membership.trip_id, "pk": membership.id})
+
+    def test_member_list_hidden_from_non_members(self, send_email):
+        # Rows include emergency contacts and dietary needs.
+        self.assert_read_access(self.list_url(), allowed={"owner", "co_organizer", "member"})
+
+    def test_public_trip_members_listed_for_signed_in_users_only(self, send_email):
+        # v2's Travelers tab on a public trip loads this list for any visitor.
+        self.trip.is_public = True
+        self.trip.save()
+        self.assert_read_access(self.list_url(), allowed=set(self.users) - {"anonymous"})
+
+    def test_stranger_cannot_add_themselves_to_a_public_trip_either(self, send_email):
+        self.trip.is_public = True
+        self.trip.save()
+        self.as_user(self.stranger)
+        response = self.client.post(self.list_url(), {
+            "user_id": str(self.stranger.id), "status": MemberStatus.ACCEPTED,
+        }, format="json")
+        self.assertDenied(response)
+        self.assertFalse(self.trip.trip_members.filter(user=self.stranger).exists())
+
+    def test_missing_trip_is_404(self, send_email):
+        self.as_user(self.owner)
+        url = reverse("trip-member-list", kwargs={"trip_id": "00000000-0000-0000-0000-000000000000"})
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_stranger_cannot_add_themselves_to_a_private_trip(self, send_email):
+        self.as_user(self.stranger)
+        response = self.client.post(self.list_url(), {
+            "user_id": str(self.stranger.id), "role": MemberRole.ORGANIZER, "status": MemberStatus.ACCEPTED,
+        }, format="json")
+
+        self.assertDenied(response)
+        self.assertFalse(self.trip.trip_members.filter(user=self.stranger).exists())
+
+    def test_only_owner_and_organizer_can_add_members(self, send_email):
+        for role in ("member", "pending", "co_organizer"):
+            with self.subTest(role=role):
+                newcomer = self.make_user(f"newcomer-{role}")
+                self.as_user(self.users[role])
+                response = self.client.post(self.list_url(), {"user_id": str(newcomer.id)}, format="json")
+                self.assertDenied(response)
+                self.assertFalse(self.trip.trip_members.filter(user=newcomer).exists())
+
+    def test_owner_adds_existing_user_auto_accepted_and_notified(self, send_email):
+        newcomer = self.make_user("newcomer")
+        self.as_user(self.owner)
+
+        response = self.client.post(self.list_url(), {"user_id": str(newcomer.id)}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(self.trip.trip_members.get(user=newcomer).status, MemberStatus.ACCEPTED)
+        self.assertEqual(send_email.call_args.kwargs["template_name"], "trip_membership_added")
+        self.assertEqual(send_email.call_args.kwargs["recipient_email"], "newcomer@example.com")
+
+    def test_inviting_unknown_email_creates_passwordless_user_with_set_password_link(self, send_email):
+        self.as_user(self.owner)
+
+        response = self.client.post(self.list_url(), {"email": "invitee@example.com", "first_name": "Inv"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        invitee = User.objects.get(email="invitee@example.com")
+        self.assertFalse(invitee.has_usable_password())
+        kwargs = send_email.call_args.kwargs
+        self.assertEqual(kwargs["template_name"], "trip_membership_added_new_user")
+        self.assertIn(f"/set-password/{invitee.id}/", kwargs["context"]["set_password_url"])
+
+    def test_cannot_add_the_same_user_twice(self, send_email):
+        self.as_user(self.owner)
+        response = self.client.post(self.list_url(), {"user_id": str(self.member.id)}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_owner_accepts_a_join_request_and_the_user_is_emailed(self, send_email):
+        self.as_user(self.owner)
+
+        response = self.client.patch(self.detail_url(self.pending_membership), {"status": MemberStatus.ACCEPTED}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+        self.pending_membership.refresh_from_db()
+        self.assertEqual(self.pending_membership.status, MemberStatus.ACCEPTED)
+        self.assertEqual(send_email.call_args.kwargs["template_name"], "trip_membership_accepted")
+
+    def test_regular_members_cannot_change_other_memberships(self, send_email):
+        for role in ("member", "co_organizer", "stranger"):
+            with self.subTest(role=role):
+                self.as_user(self.users[role])
+                response = self.client.patch(
+                    self.detail_url(self.pending_membership), {"status": MemberStatus.ACCEPTED}, format="json"
+                )
+                self.assertDenied(response)
+        self.pending_membership.refresh_from_db()
+        self.assertEqual(self.pending_membership.status, MemberStatus.PENDING)
+
+    def test_nobody_can_promote_themselves(self, send_email):
+        self.as_user(self.member)
+        response = self.client.patch(self.detail_url(self.member_membership), {"role": MemberRole.ORGANIZER}, format="json")
+        self.assertIn(response.status_code, (status.HTTP_400_BAD_REQUEST, *DENIED_STATUSES))
+        self.member_membership.refresh_from_db()
+        self.assertEqual(self.member_membership.role, MemberRole.MEMBER)
+
+    def test_owner_membership_cannot_be_changed_or_removed(self, send_email):
+        organizer = self.make_user("organizer")
+        self.add_member(organizer, MemberRole.ORGANIZER)
+        for user in (self.owner, organizer):
+            with self.subTest(user=user.email):
+                self.as_user(user)
+                self.assertDenied(self.client.delete(self.detail_url(self.owner_membership)))
+                response = self.client.patch(
+                    self.detail_url(self.owner_membership), {"status": MemberStatus.BLOCKED}, format="json"
+                )
+                self.assertIn(response.status_code, (status.HTTP_400_BAD_REQUEST, *DENIED_STATUSES))
+        self.owner_membership.refresh_from_db()
+        self.assertEqual(self.owner_membership.status, MemberStatus.ACCEPTED)
+
+    def test_blocked_member_loses_access_to_the_trip(self, send_email):
+        self.as_user(self.owner)
+        self.client.patch(self.detail_url(self.member_membership), {"status": MemberStatus.BLOCKED}, format="json")
+
+        self.as_user(self.member)
+        self.assertDenied(self.client.get(reverse("trip-detail", kwargs={"pk": self.trip.id})))
+        self.assertEqual(send_email.call_args.kwargs["template_name"], "trip_membership_blocked")
+
+
+DENIED_STATUSES = (401, 403, 404)
+
+
+@patch("trips.views.send_templated_email")
+class JoinTripTests(TripRolesMixin, APITestCase):
+    """POST /api/trips/<id>/join/ files a PENDING request and emails the owner."""
+
+    trip_is_public = True
+
+    def url(self, trip=None):
+        return reverse("join-trip", kwargs={"trip_id": (trip or self.trip).id})
+
+    def test_anonymous_cannot_join(self, send_email):
+        self.assertDenied(self.client.post(self.url()))
+
+    def test_join_creates_pending_request_and_emails_the_owner(self, send_email):
+        self.as_user(self.stranger)
+
+        response = self.client.post(self.url())
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        membership = self.trip.trip_members.get(user=self.stranger)
+        self.assertEqual((membership.status, membership.role), (MemberStatus.PENDING, MemberRole.MEMBER))
+        self.assertEqual(send_email.call_args.kwargs["recipient_email"], self.owner.email)
+        self.assertEqual(send_email.call_args.kwargs["template_name"], "join_trip_request")
+
+    def test_pending_request_grants_no_access(self, send_email):
+        self.trip.is_public = False
+        self.trip.save()
+        self.as_user(self.stranger)
+        self.client.post(self.url())
+        self.assertDenied(self.client.get(reverse("trip-detail", kwargs={"pk": self.trip.id})))
+
+    def test_cannot_join_twice_or_rejoin_after_being_blocked(self, send_email):
+        self.pending_membership.status = MemberStatus.BLOCKED
+        self.pending_membership.save()
+        for role in ("member", "pending"):
+            with self.subTest(role=role):
+                self.as_user(self.users[role])
+                self.assertEqual(self.client.post(self.url()).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.trip.trip_members.get(user=self.pending).status, MemberStatus.BLOCKED)
+
+    def test_cannot_join_a_full_trip(self, send_email):
+        self.trip.member_spots = 3  # owner + co_organizer + member are accepted
+        self.trip.save()
+        self.as_user(self.stranger)
+        self.assertEqual(self.client.post(self.url()).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cannot_join_a_closed_or_missing_trip(self, send_email):
+        self.trip.is_joinable = False
+        self.trip.save()
+        self.as_user(self.stranger)
+        self.assertEqual(self.client.post(self.url()).status_code, status.HTTP_404_NOT_FOUND)
+        missing = reverse("join-trip", kwargs={"trip_id": "00000000-0000-0000-0000-000000000000"})
+        self.assertEqual(self.client.post(missing).status_code, status.HTTP_404_NOT_FOUND)
+        send_email.assert_not_called()
+
+
+class TripStatisticsAccessTests(TripRolesMixin, APITestCase):
+    """Per-trip statistics and summaries leak trip contents; they follow the trip's read rules."""
+
+    def test_member_statistics_follow_trip_read_rules(self):
+        url = reverse("trip-member-statistics", kwargs={"trip_id": self.trip.id})
+        self.assert_read_access(url, allowed={"owner", "co_organizer", "member"})
+
+    def test_itinerary_summary_follows_trip_read_rules(self):
+        url = reverse("trip-itinerary-summary", kwargs={"trip_id": self.trip.id})
+        self.assert_read_access(url, allowed={"owner", "co_organizer", "member"})
+
+    def test_itinerary_summary_of_missing_trip_is_404(self):
+        self.as_user(self.owner)
+        url = reverse("trip-itinerary-summary", kwargs={"trip_id": "00000000-0000-0000-0000-000000000000"})
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_domain_statistics_follow_trip_read_rules(self):
+        for name in ("expense-statistics", "checklist-statistics", "packing-statistics", "itinerary-statistics"):
+            with self.subTest(endpoint=name):
+                url = reverse(name, kwargs={"trip_id": self.trip.id})
+                self.assert_read_access(url, allowed={"owner", "co_organizer", "member"})

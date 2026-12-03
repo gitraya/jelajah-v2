@@ -122,3 +122,65 @@ class ItineraryCostAndBookingTests(APITestCase):
     def test_statistics_total_cost_zero_when_empty(self):
         resp = self.client.get(reverse("itinerary-statistics", kwargs={"trip_id": self.trip.id}))
         self.assertEqual(resp.data["total_cost"], "0.00")
+
+
+from datetime import datetime, time
+
+from django.utils import timezone
+
+from backend.scenarios import TripRolesMixin
+
+
+class ItineraryAccessTests(TripRolesMixin, APITestCase):
+    """Public trips show their itinerary; only the owner and organizers change it."""
+
+    def setUp(self):
+        super().setUp()
+        self.type, _ = ItineraryType.objects.get_or_create(name="Roles Test Type")
+        self.stop = ItineraryItem.objects.create(trip=self.trip, name="Temple", type=self.type)
+
+    def list_url(self):
+        return reverse("itinerary-item-list", kwargs={"trip_id": self.trip.id})
+
+    def detail_url(self):
+        return reverse("itinerary-item-detail", kwargs={"trip_id": self.trip.id, "pk": self.stop.id})
+
+    def visit(self, day_offset):
+        day = self.trip.start_date + timedelta(days=day_offset)
+        return timezone.make_aware(datetime.combine(day, time(10, 0))).isoformat()
+
+    def test_private_itinerary_requires_accepted_membership(self):
+        self.assert_read_access(self.list_url(), allowed={"owner", "co_organizer", "member"})
+        self.assert_read_access(
+            reverse("itinerary-organized-list", kwargs={"trip_id": self.trip.id}),
+            allowed={"owner", "co_organizer", "member"},
+        )
+
+    def test_public_itinerary_is_readable_by_everyone(self):
+        self.trip.is_public = True
+        self.trip.save()
+        self.assert_read_access(self.list_url(), allowed=set(self.users))
+
+    def test_only_owner_and_organizers_can_write(self):
+        for role, allowed in (("owner", True), ("co_organizer", True), ("member", False),
+                              ("pending", False), ("stranger", False), ("anonymous", False)):
+            with self.subTest(role=role):
+                self.as_user(self.users[role])
+                response = self.client.post(self.list_url(), {
+                    "name": f"Stop by {role}", "type_id": str(self.type.id), "visit_time": self.visit(1),
+                }, format="json")
+                if allowed:
+                    self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+                else:
+                    self.assertDenied(response)
+                    self.assertDenied(self.client.delete(self.detail_url()))
+        self.assertTrue(ItineraryItem.objects.filter(id=self.stop.id).exists())
+
+    def test_visit_time_must_fall_within_the_trip(self):
+        self.as_user(self.owner)
+        for offset in (-1, (self.trip.end_date - self.trip.start_date).days + 1):
+            with self.subTest(offset=offset):
+                response = self.client.post(self.list_url(), {
+                    "name": "Out of range", "type_id": str(self.type.id), "visit_time": self.visit(offset),
+                }, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
