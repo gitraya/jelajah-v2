@@ -44,6 +44,7 @@ import {
   reviewsLabel,
   tripDays,
 } from "@/lib/adapters";
+import { TRIP_MEMBER_ROLES } from "@/config";
 import { getTripDifficultyColor, getTripStatusColor } from "@/lib/colors";
 import { formatDate, getErrorMessage } from "@/lib/utils";
 import { useImagePicker } from "@/hooks/useImagePicker";
@@ -82,6 +83,9 @@ export function DesktopTripDetail({ onBack }: Props) {
   // `is_editable` is computed server-side from ownership + role, so trust it
   // rather than re-deriving permissions in the client.
   const canEdit = Boolean(trip?.is_editable);
+  // Inviting and managing travelers is narrower than editing the trip: the API
+  // (IsMemberAccessible) allows only the owner and ORGANIZERs, not CO_ORGANIZERs.
+  const canManageMembers = canEdit && trip?.user_role === TRIP_MEMBER_ROLES.ORGANIZER[0];
   // Reviews only make sense once a trip is shared or has been reviewed.
   const showReviews = Boolean(trip?.is_public) || Number(trip?.reviews_count || 0) > 0;
   const tabs = TABS.filter((t) => t !== "reviews" || showReviews);
@@ -468,7 +472,7 @@ export function DesktopTripDetail({ onBack }: Props) {
         {activeTab === "packing" && <PackingTab canEdit={canEdit} />}
         {activeTab === "checklist" && <ChecklistTab canEdit={canEdit} />}
         {activeTab === "travelers" && (
-          <TravelersTab trip={trip} canEdit={canEdit} />
+          <TravelersTab trip={trip} canEdit={canManageMembers} />
         )}
         {activeTab === "reviews" && showReviews && (
           <ReviewsTab trip={trip} onChanged={() => fetchTripDetails(trip.id)} />
