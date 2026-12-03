@@ -1,3 +1,5 @@
+import uuid
+
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
@@ -40,10 +42,12 @@ class ConversationSerializer(serializers.Serializer):
     def get_last_message(self, obj):
         if obj.last_id is None:
             return None
+        # Subquery annotations skip the UUIDField converter, so SQLite hands
+        # back bare hex; normalize to the dashed form the API uses everywhere.
         return {
-            'id': str(obj.last_id),
+            'id': str(uuid.UUID(str(obj.last_id))),
             'body': obj.last_body,
-            'sender_id': str(obj.last_sender_id),
+            'sender_id': str(uuid.UUID(str(obj.last_sender_id))),
             'created_at': serializers.DateTimeField().to_representation(obj.last_created_at),
         }
 
