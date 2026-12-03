@@ -213,6 +213,7 @@ REST_FRAMEWORK = {
         "anon": "500/hour",
         "user": "500/hour",
         "resend_set_password_email": "3/hour",
+        "password_reset": "5/hour",
         "uploads": "20/hour",
         "planner": "20/hour",
         "planner_save": "30/hour",

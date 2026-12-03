@@ -1,6 +1,7 @@
 from rest_framework import generics, permissions, status
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView, TokenBlacklistView
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, OutstandingToken
 from django.contrib.auth import get_user_model
 from .serializers import UserSerializer, UserDetailSerializer, RegisterSerializer
 from django.conf import settings
@@ -8,7 +9,7 @@ from django.db import transaction
 from backend.services import send_templated_email
 from rest_framework.response import Response
 from django.contrib.auth.tokens import default_token_generator
-from .serializers import SetPasswordSerializer, ResendSetPasswordEmailSerializer, GoogleAuthSerializer, BuddySerializer
+from .serializers import SetPasswordSerializer, ResendSetPasswordEmailSerializer, PasswordResetRequestSerializer, GoogleAuthSerializer, BuddySerializer
 from .services import get_buddies
 from rest_framework.throttling import ScopedRateThrottle
 
@@ -180,9 +181,47 @@ class SetPasswordView(generics.GenericAPIView):
         new_password = serializer.validated_data['new_password']
         user.set_password(new_password)
         user.save()
-        
+        # A new password (invite setup or forgotten-password reset) signs every
+        # existing session out: refresh tokens issued before now stop working.
+        for outstanding in OutstandingToken.objects.filter(user=user):
+            BlacklistedToken.objects.get_or_create(token=outstanding)
+
         return Response({'message': 'Password has been set successfully'}, status=status.HTTP_200_OK)
     
+class PasswordResetRequestView(generics.GenericAPIView):
+    """Forgot password: email a reset link, confirmed through `SetPasswordView`.
+
+    The response is the same whether or not the email has an account, so the
+    endpoint can't be used to find out who is registered.
+    """
+    serializer_class = PasswordResetRequestSerializer
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset"
+
+    RESPONSE_MESSAGE = 'If an account with that email exists, a password reset link has been sent.'
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email']
+
+        user = User.objects.filter(email__iexact=email, is_active=True).first()
+        if user is not None:
+            token = default_token_generator.make_token(user)
+            send_templated_email(
+                recipient_email=user.email,
+                subject='Reset Your Jelajah Password',
+                template_name='password_reset_email',
+                context={
+                    'user': user,
+                    'reset_url': f"{settings.FRONTEND_URL}/reset-password/{user.id}/{token}",
+                },
+            )
+
+        return Response({'message': self.RESPONSE_MESSAGE}, status=status.HTTP_200_OK)
+
+
 class ResendSetPasswordEmailView(generics.GenericAPIView):
     serializer_class = ResendSetPasswordEmailSerializer
     permission_classes = [permissions.AllowAny]

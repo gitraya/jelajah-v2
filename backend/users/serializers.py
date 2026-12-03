@@ -62,6 +62,23 @@ class UserDetailSerializer(ProfileFieldsMixin, serializers.ModelSerializer):
         delete_replaced_file(old_avatar, instance.avatar.name)
         return instance
 
+def check_password_strength(value):
+    """The password rules shared by registration and set/reset password."""
+    if len(value) < 8:
+        raise serializers.ValidationError("Password must be at least 8 characters long.")
+    if not any(char.isdigit() for char in value):
+        raise serializers.ValidationError("Password must contain at least one number.")
+    if not any(char.isalpha() for char in value):
+        raise serializers.ValidationError("Password must contain at least one letter.")
+    if not any(char.isupper() for char in value):
+        raise serializers.ValidationError("Password must contain at least one uppercase letter.")
+    if not any(char.islower() for char in value):
+        raise serializers.ValidationError("Password must contain at least one lowercase letter.")
+    if not any(char in '!@#$%^&*()_+-=[]{}|;:,.<>?/' for char in value):
+        raise serializers.ValidationError("Password must contain at least one special character.")
+    return value
+
+
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=True, style={'input_type': 'password'})
     password2 = serializers.CharField(write_only=True, required=True, style={'input_type': 'password'})
@@ -88,20 +105,8 @@ class RegisterSerializer(serializers.ModelSerializer):
         
     
     def validate_password(self, value):
-        if len(value) < 8:
-            raise serializers.ValidationError("Password must be at least 8 characters long.")
-        if not any(char.isdigit() for char in value):
-            raise serializers.ValidationError("Password must contain at least one number.")
-        if not any(char.isalpha() for char in value):
-            raise serializers.ValidationError("Password must contain at least one letter.")
-        if not any(char.isupper() for char in value):
-            raise serializers.ValidationError("Password must contain at least one uppercase letter.")
-        if not any(char.islower() for char in value):
-            raise serializers.ValidationError("Password must contain at least one lowercase letter.")
-        if not any(char in '!@#$%^&*()_+-=[]{}|;:,.<>?/' for char in value):
-            raise serializers.ValidationError("Password must contain at least one special character.")
-        return value
-    
+        return check_password_strength(value)
+
     def create(self, validated_data):
         validated_data.pop('password2')
         user = User.objects.create_user(**validated_data)
@@ -111,12 +116,19 @@ class SetPasswordSerializer(serializers.Serializer):
     new_password = serializers.CharField(write_only=True, required=True, style={'input_type': 'password'})
     new_password2 = serializers.CharField(write_only=True, required=True, style={'input_type': 'password'})
 
+    def validate_new_password(self, value):
+        return check_password_strength(value)
+
     def validate(self, attrs):
         if attrs['new_password'] != attrs['new_password2']:
             raise serializers.ValidationError({"new_password": "New password fields didn't match."})
         return attrs
     
 class ResendSetPasswordEmailSerializer(serializers.Serializer):
+    email = serializers.EmailField(required=True)
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
     email = serializers.EmailField(required=True)
 
 class GoogleAuthSerializer(serializers.Serializer):

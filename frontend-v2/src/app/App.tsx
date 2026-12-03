@@ -18,6 +18,7 @@ import { Onboarding } from "./components/Onboarding";
 
 import AppShell from "@/components/layouts/AppShell";
 import ProtectedLayout from "@/components/layouts/ProtectedLayout";
+import ForgotPassword from "@/pages/auth/ForgotPassword";
 import Login from "@/pages/auth/Login";
 import Messages from "@/pages/Messages";
 import Profile from "@/pages/Profile";
@@ -99,6 +100,11 @@ export default function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
           <Route path="/set-password/:userId/:token" element={<SetPassword />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route
+            path="/reset-password/:userId/:token"
+            element={<SetPassword mode="reset" />}
+          />
           <Route
             path="/resend-set-password-email"
             element={<ResendSetPasswordEmail />}

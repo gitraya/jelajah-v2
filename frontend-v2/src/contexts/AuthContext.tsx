@@ -145,6 +145,19 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  // Forgot password: the backend answers the same whether or not the email has
+  // an account, so success only means the request went through.
+  const requestPasswordReset = async (email: string) => {
+    try {
+      setError(null);
+      await postAPIData("/auth/password-reset/", { email });
+      return true;
+    } catch (error) {
+      setError(getErrorMessage(error));
+      return false;
+    }
+  };
+
   useEffect(() => {
     checkAuth({ disableError: true });
   }, []);
@@ -168,6 +181,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         removeAvatar,
         setPassword,
         resendSetPasswordEmail,
+        requestPasswordReset,
         isAuthenticated,
       }}
     >

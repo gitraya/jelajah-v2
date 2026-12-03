@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from allauth.socialaccount.models import SocialAccount
@@ -605,3 +606,87 @@ class BuddiesTests(TestCase):
             data = self.get().data
         self.assertEqual(len(data), 7)
         self.assertEqual(len(ctx.captured_queries), baseline)
+
+
+@patch("users.views.send_templated_email")
+class PasswordResetTests(TestCase):
+    """Forgot password: request a link, then confirm through set-password."""
+
+    def setUp(self):
+        cache.clear()  # the password_reset throttle lives in the cache
+        self.client = APIClient()
+        self.user = User.objects.create_user(
+            email="reset@example.com", password="Old12#$pw", first_name="Reset"
+        )
+
+    def test_request_sends_reset_link_for_known_email(self, send_email):
+        response = self.client.post(reverse("password_reset"), {"email": "RESET@example.com"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        send_email.assert_called_once()
+        kwargs = send_email.call_args.kwargs
+        self.assertEqual(kwargs["recipient_email"], "reset@example.com")
+        self.assertEqual(kwargs["template_name"], "password_reset_email")
+        self.assertIn(f"/reset-password/{self.user.id}/", kwargs["context"]["reset_url"])
+
+    def test_request_for_unknown_email_looks_the_same(self, send_email):
+        known = self.client.post(reverse("password_reset"), {"email": "reset@example.com"}, format="json")
+        unknown = self.client.post(reverse("password_reset"), {"email": "nobody@example.com"}, format="json")
+
+        self.assertEqual(unknown.status_code, status.HTTP_200_OK)
+        self.assertEqual(unknown.data, known.data)
+        self.assertEqual(send_email.call_count, 1)
+
+    def test_request_ignores_inactive_users(self, send_email):
+        self.user.is_active = False
+        self.user.save()
+        response = self.client.post(reverse("password_reset"), {"email": "reset@example.com"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        send_email.assert_not_called()
+
+    def test_request_rejects_invalid_email(self, send_email):
+        response = self.client.post(reverse("password_reset"), {"email": "not-an-email"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def _reset_url(self, send_email):
+        self.client.post(reverse("password_reset"), {"email": "reset@example.com"}, format="json")
+        reset_url = send_email.call_args.kwargs["context"]["reset_url"]
+        user_id, token = reset_url.rstrip("/").split("/")[-2:]
+        return reverse("set_password", kwargs={"user_id": user_id, "token": token})
+
+    def test_confirm_sets_new_password_once(self, send_email):
+        url = self._reset_url(send_email)
+        data = {"new_password": "New12#$pw", "new_password2": "New12#$pw"}
+
+        response = self.client.post(url, data, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("New12#$pw"))
+
+        # The token is tied to the old password hash, so it can't be reused.
+        reused = self.client.post(url, {"new_password": "Other12#$", "new_password2": "Other12#$"}, format="json")
+        self.assertEqual(reused.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_confirm_enforces_password_rules(self, send_email):
+        url = self._reset_url(send_email)
+        response = self.client.post(url, {"new_password": "weakpass", "new_password2": "weakpass"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("new_password", response.data)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("Old12#$pw"))
+
+    def test_confirm_signs_out_existing_sessions(self, send_email):
+        login = self.client.post(
+            reverse("token_obtain_pair"), {"email": "reset@example.com", "password": "Old12#$pw"}, format="json"
+        )
+        self.assertEqual(login.status_code, status.HTTP_200_OK)
+        old_refresh = login.cookies[settings.SIMPLE_JWT["AUTH_COOKIE_REFRESH"]].value
+
+        url = self._reset_url(send_email)
+        self.client.post(url, {"new_password": "New12#$pw", "new_password2": "New12#$pw"}, format="json")
+
+        fresh_client = APIClient()
+        refreshed = fresh_client.post(reverse("token_refresh"), {"refresh": old_refresh}, format="json")
+        self.assertEqual(refreshed.status_code, status.HTTP_401_UNAUTHORIZED)

@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router-dom";
 import ProtectedLayout from "@/components/layouts/ProtectedLayout";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/contexts/AuthContext";
+import ForgotPassword from "@/pages/auth/ForgotPassword";
 import Login from "@/pages/auth/Login";
 import Register from "@/pages/auth/Register";
 import ResendSetPasswordEmail from "@/pages/auth/ResendSetPasswordEmail";
@@ -26,6 +27,11 @@ export default function App() {
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
         <Route path="/set-password/:userId/:token" element={<SetPassword />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route
+          path="/reset-password/:userId/:token"
+          element={<SetPassword mode="reset" />}
+        />
         <Route
           path="/resend-set-password-email"
           element={<ResendSetPasswordEmail />}

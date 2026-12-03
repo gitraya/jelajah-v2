@@ -99,6 +99,21 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  // Forgot password: the backend answers the same whether or not the email has
+  // an account, so success only means the request went through.
+  const requestPasswordReset = async (email) => {
+    try {
+      setError(null);
+
+      await postAPIData("/auth/password-reset/", { email });
+
+      return true;
+    } catch (error) {
+      setError(getErrorMessage(error));
+      return false;
+    }
+  };
+
   // Check authentication status on mount
   useEffect(() => {
     checkAuth({ disableError: true });
@@ -122,6 +137,7 @@ export const AuthProvider = ({ children }) => {
         checkAuth,
         setPassword,
         resendSetPasswordEmail,
+        requestPasswordReset,
         isAuthenticated,
       }}
     >
