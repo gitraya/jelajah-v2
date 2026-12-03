@@ -1,5 +1,5 @@
 import { ArrowLeft, Eye, EyeOff, Globe } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
@@ -17,7 +17,31 @@ import { Label } from "@/components/ui/label";
 import { useAuth } from "@/hooks/useAuth";
 import { validator } from "@/lib/utils";
 
-export default function SetPassword() {
+const COPY = {
+  // Invite flow: an account created for someone added to a trip.
+  set: {
+    subtitle: "Set your password",
+    title: "Create Password",
+    description: "Choose a strong password for your account",
+    submit: "Set Password",
+    submitting: "Setting password...",
+    expiredPath: "/resend-set-password-email",
+  },
+  // Forgot-password flow, linked from the reset email.
+  reset: {
+    subtitle: "Reset your password",
+    title: "Choose a New Password",
+    description: "Pick a new password. You'll be signed out everywhere else.",
+    submit: "Reset Password",
+    submitting: "Resetting password...",
+    expiredPath: "/forgot-password",
+  },
+};
+
+const EXPIRED_TOKEN_ERROR = "Invalid or expired token";
+
+export default function SetPassword({ mode = "set" }) {
+  const copy = COPY[mode];
   const navigate = useNavigate();
   const { userId, token } = useParams();
   const {
@@ -41,18 +65,21 @@ export default function SetPassword() {
         ...data,
       });
 
-      if (error === "Invalid or expired token") {
-        setTimeout(() => {
-          navigate("/resend-set-password-email");
-        }, 3000);
-      }
       if (success) {
-        navigate("/login");
+        navigate(mode === "reset" ? "/login?reset=1" : "/login");
       }
     } finally {
       setIsLoading(false);
     }
   };
+
+  // A dead link can't be retried: send them to request a fresh one. Reading
+  // `error` here (not right after the await) sees the value setPassword set.
+  useEffect(() => {
+    if (error !== EXPIRED_TOKEN_ERROR) return;
+    const timer = setTimeout(() => navigate(copy.expiredPath), 3000);
+    return () => clearTimeout(timer);
+  }, [error, copy.expiredPath, navigate]);
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
@@ -70,22 +97,24 @@ export default function SetPassword() {
             <Globe className="w-8 h-8 text-primary" />
             <h1 className="text-2xl font-bold">Jelajah</h1>
           </div>
-          <p className="text-muted-foreground">Set your password</p>
+          <p className="text-muted-foreground">{copy.subtitle}</p>
         </div>
 
         {/* Set Password Form */}
         <Card>
           <CardHeader>
-            <CardTitle>Create Password</CardTitle>
-            <CardDescription>
-              Choose a strong password for your account
-            </CardDescription>
+            <CardTitle>{copy.title}</CardTitle>
+            <CardDescription>{copy.description}</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
               {error && (
                 <Alert variant="destructive">
-                  <AlertDescription>{error}</AlertDescription>
+                  <AlertDescription>
+                    {error === EXPIRED_TOKEN_ERROR
+                      ? "This link is invalid or has expired. Taking you to request a new one..."
+                      : error}
+                  </AlertDescription>
                 </Alert>
               )}
 
@@ -158,7 +187,7 @@ export default function SetPassword() {
               </div>
 
               <Button type="submit" className="w-full" disabled={isLoading}>
-                {isLoading ? "Setting password..." : "Set Password"}
+                {isLoading ? copy.submitting : copy.submit}
               </Button>
             </form>
           </CardContent>

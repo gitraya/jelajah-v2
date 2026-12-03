@@ -39,6 +39,7 @@ export default function Login() {
 
   const redirectPath = query.get("redirect") || "/";
   const defaultEmail = query.get("email") || "";
+  const justReset = query.get("reset") === "1";
 
   const onSubmit = async (data) => {
     try {
@@ -93,6 +94,14 @@ export default function Login() {
                 </Alert>
               )}
 
+              {justReset && !error && (
+                <Alert>
+                  <AlertDescription>
+                    Your password has been reset. Sign in with your new password.
+                  </AlertDescription>
+                </Alert>
+              )}
+
               <div className="space-y-2">
                 <Label htmlFor="email">Email</Label>
                 <Input
@@ -115,7 +124,15 @@ export default function Login() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="password">Password</Label>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="password">Password</Label>
+                  <Link
+                    to="/forgot-password"
+                    className="text-xs text-primary hover:underline font-medium"
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
                 <div className="relative">
                   <Input
                     id="password"

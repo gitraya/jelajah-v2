@@ -1,4 +1,5 @@
 from rest_framework import permissions
+from rest_framework.exceptions import NotFound
 from trips.models import Trip
 from django.db import models
 from trips.models import MemberStatus
@@ -12,7 +13,7 @@ class IsStatisticAccessible(permissions.BasePermission):
         
         trip = Trip.objects.filter(id=trip_id).first()
         if not trip:
-            return False
+            raise NotFound("Trip not found.")
         
         if trip.is_public:
             return True

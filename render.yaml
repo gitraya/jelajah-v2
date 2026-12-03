@@ -13,7 +13,7 @@ services:
     region: singapore
     plan: free
     buildCommand: "./backend/build.sh"
-    startCommand: "cd backend && gunicorn backend.wsgi:application"
+    startCommand: "cd backend && gunicorn backend.wsgi:application --timeout 180"
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.0
@@ -27,6 +27,36 @@ services:
         value: False
       - key: ALLOWED_HOSTS
         value: .onrender.com
+      # Amazon SES (primary email provider). Set in the Render dashboard.
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_SES_REGION_NAME
+        value: us-east-1
+      # Cloudflare R2 media storage (avatars, images). Set in the Render
+      # dashboard; leaving them empty stores uploads on Render's ephemeral disk.
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET_NAME
+        sync: false
+      - key: R2_PUBLIC_URL
+        sync: false
+      # Sign in with Google (django-allauth). Set in the Render dashboard.
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      # AI trip planner: Gemini is the main provider, Claude the fallback.
+      # AI_PROVIDER=claude flips the order; no key at all disables /api/planner/ (503).
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
 
   # React Frontend
   - type: web
@@ -44,3 +74,26 @@ services:
           name: jelajah-backend
           type: web
           property: host
+
+  # React Frontend v2 (redesign). A static site next to v1, which stays the
+  # production app at jelajah.raya.bio. Add this site's origin to the backend's
+  # CORS_ALLOWED_ORIGINS and CSRF_TRUSTED_ORIGINS, or its API calls are refused.
+  - type: web
+    name: jelajah-frontend-v2
+    runtime: static
+    buildCommand: "cd frontend-v2 && npm ci && npm run build"
+    staticPublishPath: ./frontend-v2/dist
+    routes:
+      # SPA: every path is served index.html and react-router takes over.
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: NODE_VERSION
+        value: 22.0.0
+      # Full API base, e.g. https://<backend host>/api. Set in the Render dashboard.
+      - key: VITE_BACKEND_URL
+        sync: false
+      # Same client ID as the backend's GOOGLE_OAUTH_CLIENT_ID; empty hides Google sign-in.
+      - key: VITE_GOOGLE_CLIENT_ID
+        sync: false
