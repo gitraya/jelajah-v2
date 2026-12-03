@@ -402,10 +402,7 @@ All components support custom styling via the `className` prop:
 
 ## 📝 Real Implementation
 
-Check these files for working examples:
-- **Demo Component**: `src/app/components/DialogDemo.tsx`
-- **Practical Usage**: `src/app/components/DesktopTrips.tsx`
-- **Comprehensive Examples**: `src/app/components/ModalsToastsGuide.tsx`
+See `src/app/components/DesktopTrips.tsx` and `src/app/components/DesktopTripDetail.tsx` for working examples.
 
 ---
 
