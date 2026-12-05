@@ -45,7 +45,7 @@ This project was complex to build for several reasons, each of which stems from 
    Jelajah integrates with **SendGrid** for sending transactional emails using professionally designed HTML templates. The email system handles welcome messages upon registration, trip invitation emails with separate flows for existing users and new users requiring account creation, status change notifications, join request notifications to organizers, and password reset emails. Each email uses an HTML template stored in `backend/templates/` for consistency.
 
 7. **DevOps and Deployment Configuration**:
-   This project utilizes the DevOps practices taught in the course through **Docker containerization** with a multi-service `docker-compose.yml` that orchestrates frontend, backend, and PostgreSQL services. A **GitHub Actions workflow** automates testing on push and pull request events, while a `render.yaml` configuration enables efficient deployment to the Render cloud platform.
+   This project utilizes the DevOps practices taught in the course through **Docker containerization** with a multi-service `docker-compose.yml` that orchestrates frontend, backend, and PostgreSQL services. A **GitHub Actions workflow** automates testing on push and pull request events. The application is deployed on a **self-hosted server using Coolify**, which manages Docker containers, automatic HTTPS via Let's Encrypt, and zero-downtime deployments.
 
 ### Conclusion
 
@@ -281,7 +281,7 @@ Contains the React single-page application.
 
 - **`docker-compose.yml`**: Docker Compose configuration defining three services: `frontend` (React on port 5173), `backend` (Django on port 8000), and `db` (PostgreSQL with persistent volume).
 
-- **`render.yaml`**: Render platform deployment configuration for cloud deployment.
+- **`docker-compose.prod.yml`**: Production Docker Compose configuration for Coolify deployment.
 
 ---
 
@@ -557,7 +557,7 @@ npm run test
 - Docker & Docker Compose
 - PostgreSQL
 - GitHub Actions (CI/CD)
-- Render (Cloud deployment)
+- Coolify (Self-hosted deployment platform)
 
 ### Security Elements
 

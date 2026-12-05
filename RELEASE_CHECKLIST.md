@@ -3,8 +3,9 @@
 Checklist manual untuk rilis PR #1 (`feat/frontend-v2` → `main`). Rilis ini mencakup:
 
 - **Backend**: alur lupa password, perbaikan akses anggota/statistik/summary, dan fitur v2 (AI planner, bookmark, duplikasi, review, buddies, pesan).
-- **Frontend v1** (produksi, `jelajah.raya.bio`): halaman lupa password dan reset password.
-- **Frontend v2** (situs baru `jelajah-frontend-v2` di Render): seluruh aplikasi.
+- **Frontend v2** (situs baru `jelajah-frontend-v2` di Coolify): seluruh aplikasi.
+
+Frontend v1 (`jelajah.raya.bio`) sudah terdeploy dan stabil, hanya backend dan frontend v2 yang di-deploy ulang.
 
 Tes otomatis backend (`python manage.py test`, 214 tes) sudah menguji aturan izin per peran. Checklist ini fokus pada hal yang tidak bisa dijangkau tes backend: UI, alur end-to-end di browser, email, cookie lintas domain, dan konfigurasi deploy.
 
@@ -41,12 +42,12 @@ Buat dua trip: **Trip Privat** (`is_public` mati) dan **Trip Publik** (`is_publi
 
 ## 1. Konfigurasi deploy — P0
 
-### 1.1 Render dashboard
+### 1.1 Coolify dashboard
 
-- [ ] Service `jelajah-frontend-v2` terbentuk dari blueprint `render.yaml`.
+- [ ] Service `jelajah-frontend-v2` terbentuk dari `docker-compose.prod.yml` di Coolify.
 - [ ] `VITE_BACKEND_URL` di v2 diisi dengan URL API lengkap, termasuk `/api` (contoh `https://<backend>/api`).
 - [ ] `VITE_GOOGLE_CLIENT_ID` di v2 sama dengan `GOOGLE_OAUTH_CLIENT_ID` di backend (atau dikosongkan kalau Google sign-in belum mau diaktifkan di v2).
-- [ ] Origin v2 (contoh `https://jelajah-frontend-v2.onrender.com` atau domain custom) **sudah ditambahkan** ke `CORS_ALLOWED_ORIGINS` dan `CSRF_TRUSTED_ORIGINS` di backend.
+- [ ] Origin v2 (contoh `https://jelajah-v2.raya.bio` atau domain custom) **sudah ditambahkan** ke `CORS_ALLOWED_ORIGINS` dan `CSRF_TRUSTED_ORIGINS` di backend.
 - [ ] `FRONTEND_URL` di backend tetap menunjuk ke v1 (`https://jelajah.raya.bio`). Semua link di email akan menuju ke sini.
 - [ ] Google Cloud Console: origin v2 sudah ada di **Authorized JavaScript origins** milik OAuth client.
 - [ ] Kredensial email (SES dan/atau SendGrid) terisi. Tanpa ini, email reset password tidak pernah terkirim.
@@ -54,19 +55,19 @@ Buat dua trip: **Trip Privat** (`is_public` mati) dan **Trip Publik** (`is_publi
 ### 1.2 Build dan deploy
 
 - [ ] Deploy backend sukses (log `build.sh`: install, collectstatic, migrate tanpa error). Rilis ini tidak membawa migrasi baru.
-- [ ] Deploy v1 sukses dan `https://jelajah.raya.bio` terbuka.
 - [ ] Deploy v2 sukses, halaman utama terbuka, favicon tampil.
 - [ ] v2: buka langsung URL dalam (mis. `/trips`, `/explore`, `/login`) lalu refresh. Harus tetap terbuka, **bukan 404** (rewrite SPA).
 - [ ] v2: DevTools → Network. Request API menuju domain backend yang benar, bukan `undefined/...`.
 - [ ] v2: DevTools → Console. Tidak ada error CORS.
+- [ ] Coolify: HTTPS otomatis via Let's Encrypt aktif untuk semua domain.
+- [ ] Coolify: Health checks untuk setiap service berjalan normal.
 
 ### 1.3 Cookie lintas domain
 
-Backend dan frontend berada di domain berbeda, dan auth memakai cookie HttpOnly dengan `SameSite=None; Secure`.
+Backend dan frontend v2 berada di domain berbeda (subdomain), dan auth memakai cookie HttpOnly dengan `SameSite=None; Secure`.
 
-- [ ] Login di v1 dengan **Chrome**: sesudah refresh halaman, user tetap login.
 - [ ] Login di v2 dengan **Chrome**: sesudah refresh halaman, user tetap login.
-- [ ] Login di v1 dan v2 dengan **Safari desktop dan iOS**: sesudah refresh, user tetap login. Kalau terlempar keluar, Safari memblokir cookie pihak ketiga. Catat sebagai blocker. Solusinya, backend dan frontend harus berada di domain induk yang sama (mis. `api.raya.bio`), lalu atur `AUTH_COOKIE_DOMAIN`.
+- [ ] Login di v2 dengan **Safari desktop dan iOS**: sesudah refresh, user tetap login. Kalau terlempar keluar, Safari memblokir cookie pihak ketiga. Catat sebagai blocker. Solusinya, backend dan frontend harus berada di domain induk yang sama (mis. `api.raya.bio`), lalu atur `AUTH_COOKIE_DOMAIN`.
 - [ ] DevTools → Application → Cookies: cookie `access` dan `refresh` bertanda **HttpOnly** dan **Secure**, dan tidak ada token di Local Storage.
 
 ---
@@ -96,9 +97,9 @@ const opt = { credentials: "include" };
 
 ---
 
-## 3. Autentikasi — P0 (v1 dan v2)
+## 3. Autentikasi — P0 (v2)
 
-Kerjakan di **v1 dan v2**, kecuali ada tanda [v2].
+Kerjakan di **v2**. Frontend v1 sudah stabil dan tidak perlu diuji ulang.
 
 ### 3.1 Register dan login
 
@@ -110,20 +111,20 @@ Kerjakan di **v1 dan v2**, kecuali ada tanda [v2].
 - [ ] Pastikan akun `demo@example.com` ada di produksi, lalu cek tombol login **demo** berfungsi.
 - [ ] Logout → kembali ke kondisi anonim. Tombol Back di browser tidak menampilkan data privat.
 - [ ] Biarkan sesi berjalan lebih dari 1 hari (atau hapus cookie `access` saja), lalu lakukan aksi → token di-refresh diam-diam dan aksi tetap berhasil.
-- [ ] Halaman yang dilindungi (v1 `/trips/my`, v2 `/trips`, `/buddies`, `/messages`, `/profile`) saat belum login → diarahkan ke login.
+- [ ] Halaman yang dilindungi (v2 `/trips`, `/buddies`, `/messages`, `/profile`) saat belum login → diarahkan ke login.
 
 ### 3.2 Lupa password (fitur baru)
 
 - [ ] Halaman login menampilkan link **"Forgot password?"** yang membuka `/forgot-password`.
 - [ ] Kirim email terdaftar → muncul pesan "If an account exists…", dan email **Reset Your Jelajah Password** masuk.
 - [ ] Kirim email tidak terdaftar → muncul pesan yang sama, tanpa email terkirim.
-- [ ] Link di email membuka `https://jelajah.raya.bio/reset-password/<id>/<token>` (v1) dengan judul **"Choose a New Password"**.
+- [ ] Link di email membuka `https://jelajah.raya.bio/reset-password/<id>/<token>` (v1, karena `FRONTEND_URL` menunjuk ke v1) dengan judul **"Choose a New Password"**.
 - [ ] Password lemah → ditolak dengan pesan jelas.
 - [ ] Password valid → diarahkan ke `/login?reset=1` dengan pesan "Your password has been reset". Login dengan password baru berhasil, password lama gagal.
 - [ ] Buka link yang sama sekali lagi → pesan "invalid or has expired", lalu otomatis pindah ke `/forgot-password` dalam ±3 detik.
 - [ ] Sebelum reset, login dulu di browser lain. Setelah reset, sesi di browser lain itu ikut keluar (paling lambat setelah token access habis atau saat refresh).
 - [ ] Minta reset lebih dari 5 kali dalam satu jam → permintaan berikutnya ditolak (throttle), dan UI menampilkan pesan error.
-- [ ] [v2] Ulangi alur ini dengan membuka `/forgot-password` dan `/reset-password/...` langsung di domain v2.
+- [ ] Ulangi alur ini dengan membuka `/forgot-password` dan `/reset-password/...` langsung di domain v2.
 
 ### 3.3 Undangan (set password)
 
@@ -142,7 +143,7 @@ Kerjakan di **v1 dan v2**, kecuali ada tanda [v2].
 
 ## 4. Trip — P0
 
-### 4.1 CRUD trip (v1 dan v2)
+### 4.1 CRUD trip (v2)
 
 - [ ] Buat trip: judul, destinasi, tanggal, budget, tag (pilih tag yang sudah ada dan buat tag baru) → tersimpan, user menjadi Organizer.
 - [ ] Validasi tanggal: tanggal mulai di masa lalu, atau tanggal selesai sebelum/sama dengan tanggal mulai → ditolak dengan pesan jelas.
@@ -150,8 +151,8 @@ Kerjakan di **v1 dan v2**, kecuali ada tanda [v2].
 - [ ] Sebagai Member: tombol edit dan hapus **tidak tampil**.
 - [ ] Hapus trip (hanya Owner) → ada dialog konfirmasi, trip hilang dari daftar, dan URL trip-nya tidak bisa dibuka lagi.
 - [ ] Jumlah slot anggota tidak bisa diturunkan di bawah jumlah anggota yang sudah ACCEPTED.
-- [ ] [v2] Upload cover (JPEG/PNG/WebP) → tampil. Ganti cover lalu hapus cover → kembali ke gambar default sesuai destinasi.
-- [ ] [v2] Upload file bukan gambar, atau gambar yang terlalu besar → pesan error.
+- [ ] Upload cover (JPEG/PNG/WebP) → tampil. Ganti cover lalu hapus cover → kembali ke gambar default sesuai destinasi.
+- [ ] Upload file bukan gambar, atau gambar yang terlalu besar → pesan error.
 
 ### 4.2 Visibilitas (cek per peran)
 
@@ -192,7 +193,7 @@ Kerjakan di **v1 dan v2**, kecuali ada tanda [v2].
 
 ## 5. Isi trip — P0
 
-Kerjakan di **v2** (tab trip detail) dan **v1** (halaman `/trips/:id/manage`).
+Kerjakan di **v2** (tab trip detail). Frontend v1 sudah stabil dan tidak perlu diuji ulang.
 
 ### 5.1 Itinerary
 
@@ -272,11 +273,10 @@ Cek di iPhone, Android, dan DevTools (lebar 375 px, 768 px, 1280 px).
 
 - [ ] v2: navigasi mobile, semua tab trip detail (budget, packing, checklist, travelers, reviews), AI builder, dan pesan bisa dipakai tanpa scroll horizontal.
 - [ ] Modal form (trip, expense, itinerary, checklist, packing, member) muat di layar kecil, dan tombol simpannya bisa dijangkau tanpa tertutup keyboard.
-- [ ] v1: halaman manage trip tetap bisa dipakai di mobile (regresi).
 
 ### 7.2 Umum
 
-- [ ] Halaman tidak dikenal → halaman 404 yang rapi (v1 dan v2).
+- [ ] Halaman tidak dikenal → halaman 404 yang rapi (v2).
 - [ ] Koneksi lambat (DevTools → Slow 3G): ada indikator loading, dan tombol submit tidak bisa ditekan dua kali sampai membuat data ganda.
 - [ ] Semua aksi hapus menampilkan dialog konfirmasi.
 - [ ] Toast sukses/gagal muncul di setiap aksi utama, dan tidak menumpuk berlebihan.
@@ -298,9 +298,9 @@ Untuk setiap email di bawah: diterima (cek juga folder spam), nama penerima bena
 
 ## 8. Setelah rilis — P0
 
-- [ ] Smoke test cepat di produksi: login, buka trip, tambah satu expense, logout (v1 dan v2).
-- [ ] Pantau log Render backend selama 30 menit pertama: tidak ada lonjakan 500 atau 403 yang tidak wajar. Kalau 403 di route members naik tajam, bisa jadi ada UI v1 yang masih memanggil route itu tanpa hak akses.
-- [ ] Rencana rollback siap: revert merge commit di `main` lalu redeploy. Rilis ini tidak membawa migrasi database, jadi revert aman. Untuk v2 cukup suspend service `jelajah-frontend-v2`.
+- [ ] Smoke test cepat di produksi: login, buka trip, tambah satu expense, logout (v2).
+- [ ] Pantau log Coolify backend selama 30 menit pertama: tidak ada lonjakan 500 atau 403 yang tidak wajar. Kalau 403 di route members naik tajam, bisa jadi ada UI v1 yang masih memanggil route itu tanpa hak akses.
+- [ ] Rencana rollback siap: revert merge commit di `main` lalu redeploy. Rilis ini tidak membawa migrasi database, jadi revert aman. Untuk v2 cukup suspend service `jelajah-frontend-v2` di Coolify.
 
 ---
 

@@ -4,7 +4,7 @@
 
 - `backend/` is the Django REST Framework API and source of truth for data, permissions, and authentication.
 - `frontend/` is the production React app deployed to `jelajah.raya.bio`.
-- `frontend-v2/` is an in-progress redesign with real API wiring. CI typechecks and builds it, and it deploys as a separate Render static site; it has no tests yet.
+- `frontend-v2/` is an in-progress redesign with real API wiring. CI typechecks and builds it, and it deploys via Coolify as a separate static site; it has no tests yet.
 - `Trip` is the central domain object. It owns members and the itinerary, expenses, packing, and checklist data.
 
 ## Working rules

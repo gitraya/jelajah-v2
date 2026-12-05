@@ -10,7 +10,7 @@ Jelajah is a collaborative travel-planning app (CS50W final project): Django RES
 
 - `backend/` — Django REST Framework API (the source of truth for data and auth).
 - `frontend/` — The **active, production** React SPA (React 19 + Vite + Tailwind v4). This is the app deployed to `jelajah.raya.bio` and referenced throughout `README.md`.
-- `frontend-v2/` — A **work-in-progress** redesign originally exported from Figma Make (React 18, MUI + shadcn/Radix, TypeScript, `react-router` v7). It has real backend wiring (axios + the same domain contexts as v1) and a strict `tsconfig.json` that CI typechecks, but still **no tests and no lint**. It deploys as its own Render static site (`jelajah-frontend-v2`) alongside v1; it does not replace v1.
+- `frontend-v2/` — A **work-in-progress** redesign originally exported from Figma Make (React 18, MUI + shadcn/Radix, TypeScript, `react-router` v7). It has real backend wiring (axios + the same domain contexts as v1) and a strict `tsconfig.json` that CI typechecks, but still **no tests and no lint**. It deploys via Coolify as its own static site (`jelajah-frontend-v2`) alongside v1; it does not replace v1.
 
 ## Commands
 
@@ -81,4 +81,4 @@ Mirrors v1's domain model deliberately — port patterns from `frontend/` rather
 ## CI/CD
 
 - GitHub Actions (`.github/workflows/`) run on push/PR to `main`: backend tests (on SQLite — no `DATABASE_URL` in CI), `frontend/` tests, and a `frontend-v2` job that runs `npm ci`, typecheck and `vite build`.
-- Deployed on Render via `render.yaml`: backend uses `backend/build.sh` (installs deps, collectstatic, migrate); `jelajah-frontend` builds `frontend/`; `jelajah-frontend-v2` is a static site built from `frontend-v2/` with an SPA rewrite. Its `VITE_*` vars are set in the dashboard, and its origin must be added to the backend's `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS`.
+- Deployed on a self-hosted server via **Coolify**: `docker-compose.prod.yml` defines services (backend, frontend v2, PostgreSQL). Coolify manages the containers, provides automatic HTTPS via Let's Encrypt, handles zero-downtime deployments, and injects environment variables from its dashboard. The backend uses `backend/build.sh` (installs deps, collectstatic, migrate); frontend v2 is built as a static site with SPA rewrites. Frontend origins must be added to the backend's `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS`.

@@ -1,10 +1,16 @@
-# Jelajah — dev Makefile (Docker Compose)
+# Jelajah — Makefile (Docker Compose)
 #
-# Brings up the full stack via docker-compose:
+# Dev stack (docker-compose.yml):
 #   backend      Django REST API        http://localhost:8000
 #   frontend     React SPA (v1, prod)   http://localhost:5173
 #   frontend-v2  React SPA (v2, WIP)    http://localhost:5174
 #   db           PostgreSQL             localhost:5433 (container port 5432)
+#
+# Prod stack (docker-compose.prod.yml):
+#   backend      Django REST API
+#   frontend-v2  React SPA (v2)
+#   db           PostgreSQL
+#   Used by Coolify for production deployment
 #
 # Quick start:
 #   make up        # build (if needed) and start all services in the background
@@ -13,6 +19,7 @@
 
 SHELL   := /bin/bash
 COMPOSE := docker compose
+COMPOSE_PROD := docker compose -f docker-compose.prod.yml
 
 .DEFAULT_GOAL := help
 
@@ -26,32 +33,60 @@ help: ## Show this help
 # ---------------------------------------------------------------------------
 
 .PHONY: build
-build: ## Build (or rebuild) all images
+build: ## Build (or rebuild) all dev images
 	$(COMPOSE) build
 
+.PHONY: build-prod
+build-prod: ## Build (or rebuild) all prod images
+	$(COMPOSE_PROD) build
+
 .PHONY: up
-up: ## Build if needed and start all services in the background
+up: ## Build if needed and start all dev services in the background
 	$(COMPOSE) up --build -d
 
+.PHONY: up-prod
+up-prod: ## Build if needed and start all prod services in the background
+	$(COMPOSE_PROD) up --build -d
+
 .PHONY: run
-run: ## Build if needed and start all services in the foreground (Ctrl-C stops)
+run: ## Build if needed and start all dev services in the foreground (Ctrl-C stops)
 	$(COMPOSE) up --build
 
+.PHONY: run-prod
+run-prod: ## Build if needed and start all prod services in the foreground (Ctrl-C stops)
+	$(COMPOSE_PROD) up --build
+
 .PHONY: down
-down: ## Stop and remove all containers
+down: ## Stop and remove all dev containers
 	$(COMPOSE) down
 
+.PHONY: down-prod
+down-prod: ## Stop and remove all prod containers
+	$(COMPOSE_PROD) down
+
 .PHONY: restart
-restart: ## Restart all services
+restart: ## Restart all dev services
 	$(COMPOSE) restart
 
+.PHONY: restart-prod
+restart-prod: ## Restart all prod services
+	$(COMPOSE_PROD) restart
+
 .PHONY: ps
-ps: ## Show running services
+ps: ## Show running dev services
 	$(COMPOSE) ps
 
+.PHONY: ps-prod
+ps-prod: ## Show running prod services
+	$(COMPOSE_PROD) ps
+
 .PHONY: logs
-logs: ## Follow logs from all services
+logs: ## Follow logs from all dev services
 	$(COMPOSE) logs -f
+
+.PHONY: logs-prod
+logs-prod: ## Follow logs from all prod services
+	$(COMPOSE_PROD) logs -f
 
 # ---------------------------------------------------------------------------
 # Per-service (usage: make up-one s=frontend-v2, make sh s=backend)

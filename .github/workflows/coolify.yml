@@ -8,7 +8,7 @@ on:
 
 jobs:
   track-deployment:
-    name: Track Render Deployment
+    name: Track Coolify Deployment
     runs-on: ubuntu-latest
 
     environment:
@@ -22,5 +22,5 @@ jobs:
       - name: Record deployment
         run: |
           echo "📦 Deployment recorded for commit ${{ github.sha }}"
-          echo "🚀 Render will auto-deploy this change"
+          echo "🚀 Coolify will auto-deploy this change via webhook"
           echo "🔗 Production URL: https://jelajah.raya.bio"
