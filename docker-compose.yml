@@ -12,18 +12,6 @@ services:
     depends_on:
       - db
 
-  frontend:
-    build: ./frontend
-    volumes:
-      - ./frontend:/app
-      - node_modules:/app/node_modules
-    ports:
-      - "5173:5173"
-    env_file:
-      - ./frontend/.env
-    depends_on:
-      - backend
-
   frontend-v2:
     build: ./frontend-v2
     volumes:
@@ -49,5 +37,4 @@ services:
 
 volumes:
   pgdata:
-  node_modules:
   node_modules_v2:
