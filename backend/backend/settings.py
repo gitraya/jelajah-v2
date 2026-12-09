@@ -51,8 +51,14 @@ INSTALLED_APPS = [
     'expenses',
     'packing',
     'checklist',
+    'planner',
+    'messaging',
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',
+    'allauth',
+    'allauth.account',
+    'allauth.socialaccount',
+    'allauth.socialaccount.providers.google',
 ]
 
 MIDDLEWARE = [
@@ -65,6 +71,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
 ]
 
 ROOT_URLCONF = 'backend.urls'
@@ -112,6 +119,35 @@ else:
 
 AUTH_USER_MODEL = 'users.User'
 
+AUTHENTICATION_BACKENDS = [
+    'django.contrib.auth.backends.ModelBackend',
+    'allauth.account.auth_backends.AuthenticationBackend',
+]
+
+# django-allauth: only the social side is used. Authentication itself stays in
+# users/views.py (JWT in HTTP-only cookies), so allauth's own login/signup views
+# are never routed; allauth only verifies the Google token and owns SocialAccount.
+ACCOUNT_USER_MODEL_USERNAME_FIELD = None
+ACCOUNT_LOGIN_METHODS = {'email'}
+ACCOUNT_SIGNUP_FIELDS = ['email*']
+ACCOUNT_EMAIL_VERIFICATION = 'none'
+SOCIALACCOUNT_STORE_TOKENS = False
+SOCIALACCOUNT_EMAIL_VERIFICATION = 'none'
+SOCIALACCOUNT_PROVIDERS = {
+    'google': {
+        # Credentials come from env instead of a DB SocialApp row, so no
+        # django.contrib.sites / admin setup is needed to sign in with Google.
+        'APPS': [
+            {
+                'client_id': os.getenv('GOOGLE_OAUTH_CLIENT_ID', ''),
+                'secret': os.getenv('GOOGLE_OAUTH_CLIENT_SECRET', ''),
+                'key': '',
+            },
+        ],
+        'SCOPE': ['profile', 'email'],
+    },
+}
+
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
 
@@ -149,7 +185,6 @@ USE_TZ = True
 STATIC_URL = 'static/'
 MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
@@ -164,7 +199,7 @@ CSRF_TRUSTED_ORIGINS = os.environ.get('CSRF_TRUSTED_ORIGINS', 'http://localhost:
 # REST Framework settings
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
+        'users.authentication.LastSeenJWTAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -178,6 +213,14 @@ REST_FRAMEWORK = {
         "anon": "500/hour",
         "user": "500/hour",
         "resend_set_password_email": "3/hour",
+        "password_reset": "5/hour",
+        "uploads": "20/hour",
+        "planner": "20/hour",
+        "planner_save": "30/hour",
+        # Direct messages are polled (5 s per open conversation, 30 s for the
+        # unread badge), so they get their own budget outside "user".
+        "messaging": "2000/hour",
+        "messaging_send": "60/min",
     },
 }
 
@@ -203,12 +246,91 @@ SIMPLE_JWT = {
 MEDIA_URL = '/media/'
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
-# Email settings for SendGrid
-EMAIL_BACKEND = "sendgrid_backend.SendgridBackend"
+# Uploaded media goes to Cloudflare R2 (S3-compatible, via django-storages)
+# when a bucket is configured, and to MEDIA_ROOT on local disk otherwise. R2
+# keys use their own env names so they never mix with the SES AWS_* keys.
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "")
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "")
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
+R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME", "")
+# Public bucket domain (custom domain or r2.dev), e.g. https://media.example.com.
+# Empty keeps the bucket private and serves time-limited signed URLs instead.
+R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "").rstrip("/")
+R2_ENABLED = bool(R2_ACCOUNT_ID and R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME)
+
+if R2_ENABLED:
+    import mimetypes
+    from urllib.parse import urlparse
+
+    # django-storages sets Content-Type from the file extension; older Python
+    # mimetypes tables lack .webp, which would upload images as octet-stream.
+    mimetypes.add_type("image/webp", ".webp")
+    from botocore.config import Config
+
+    public_host = urlparse(R2_PUBLIC_URL).netloc if R2_PUBLIC_URL else None
+    MEDIA_STORAGE = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "access_key": R2_ACCESS_KEY_ID,
+            "secret_key": R2_SECRET_ACCESS_KEY,
+            "bucket_name": R2_BUCKET_NAME,
+            "endpoint_url": f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com",
+            "region_name": "auto",
+            "default_acl": None,  # R2 has no ACLs
+            "file_overwrite": False,
+            "custom_domain": public_host,
+            "querystring_auth": not public_host,
+            "querystring_expire": 60 * 60 * 24,  # signed URLs last a day
+            "object_parameters": {"CacheControl": "public, max-age=31536000, immutable"},
+            # boto3 >= 1.36 sends default checksums R2 may reject; only send
+            # them when an operation requires one.
+            "client_config": Config(
+                signature_version="s3v4",
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
+        },
+    }
+else:
+    MEDIA_STORAGE = {"BACKEND": "django.core.files.storage.FileSystemStorage"}
+
+STORAGES = {
+    "default": MEDIA_STORAGE,
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
+
+# Image uploads are validated, downscaled and re-encoded to WebP before storage
+# (see backend/images.py), which keeps the bucket well inside R2's free tier.
+IMAGE_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+
+# Email: Amazon SES is the primary provider, SendGrid the fallback. Both are
+# optional — a provider only joins EMAIL_BACKEND_CHAIN when its credentials are
+# present, and FailoverEmailBackend walks the chain until one accepts the mail.
+EMAIL_BACKEND = "backend.email_backends.FailoverEmailBackend"
+
+# Amazon SES (django-ses). Credentials may also come from an instance role, in
+# which case set AWS_SES_ENABLED=True without the access keys.
+AWS_SES_REGION_NAME = os.getenv("AWS_SES_REGION_NAME", "us-east-1")
+AWS_SES_REGION_ENDPOINT = os.getenv("AWS_SES_REGION_ENDPOINT", f"email.{AWS_SES_REGION_NAME}.amazonaws.com")
+AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID", "")
+AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY", "")
+AWS_SES_CONFIGURATION_SET = os.getenv("AWS_SES_CONFIGURATION_SET") or None
+AWS_SES_ENABLED = os.getenv("AWS_SES_ENABLED", "").lower() == "true" or bool(
+    AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+)
+
+# SendGrid
 SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY", "")
 SENDGRID_SANDBOX_MODE_IN_DEBUG = False
 SENDGRID_ECHO_TO_STDOUT = True if os.getenv("DEBUG") == "True" else False  # Optional: Print emails to console for dev
-DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")  # Use the email you verify with SendGrid
+
+EMAIL_BACKEND_CHAIN = []
+if AWS_SES_ENABLED:
+    EMAIL_BACKEND_CHAIN.append("django_ses.SESBackend")
+if SENDGRID_API_KEY:
+    EMAIL_BACKEND_CHAIN.append("sendgrid_backend.SendgridBackend")
+
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL")  # Must be verified with every configured provider
 
 LOGGING = {
     'version': 1,
@@ -223,6 +345,20 @@ LOGGING = {
         'level': 'INFO',
     },
 }
+
+# AI trip planner (planner app). AI_PROVIDER picks the main provider ("gemini",
+# "claude", or "openai"); any other provider with a key is used as a fallback
+# when the main one fails upstream. With no key at all, /api/planner/ endpoints
+# return 503.
+AI_PROVIDER = (os.getenv("AI_PROVIDER", "") or "gemini").lower()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "") or "gemini-3.8-flash"
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "") or "claude-opus-5-5"
+# OpenAI-compatible (custom router / local / vLLM / etc.)
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "")  # e.g. http://localhost:8000/v1
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "") or "gpt-4o-mini"
 
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
 

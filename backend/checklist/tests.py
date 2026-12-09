@@ -51,3 +51,73 @@ class ChecklistAPITests(APITestCase):
         resp = self.client.get(reverse("checklist-statistics", kwargs={"trip_id": self.trip.id}))
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertIn("total_items", resp.data)
+
+
+from backend.scenarios import TripRolesMixin
+
+
+class ChecklistAccessTests(TripRolesMixin, APITestCase):
+    """Organizers manage every task; a regular member only tasks assigned to them."""
+
+    def setUp(self):
+        super().setUp()
+        self.mine = ChecklistItem.objects.create(trip=self.trip, title="Mine", assigned_to=self.member_membership)
+        self.theirs = ChecklistItem.objects.create(trip=self.trip, title="Theirs", assigned_to=self.co_membership)
+
+    def list_url(self):
+        return reverse("checklist-item-list", kwargs={"trip_id": self.trip.id})
+
+    def detail_url(self, item):
+        return reverse("checklist-item-detail", kwargs={"trip_id": self.trip.id, "pk": item.id})
+
+    def test_read_requires_accepted_membership(self):
+        self.assert_read_access(self.list_url(), allowed={"owner", "co_organizer", "member"})
+
+    def test_organizers_create_tasks_for_anyone(self):
+        for role in ("owner", "co_organizer"):
+            with self.subTest(role=role):
+                self.as_user(self.users[role])
+                response = self.client.post(self.list_url(), {
+                    "title": f"From {role}", "assigned_to_id": str(self.member_membership.id),
+                }, format="json")
+                self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+
+    def test_member_can_create_a_task_assigned_to_themselves(self):
+        self.as_user(self.member)
+        response = self.client.post(self.list_url(), {
+            "title": "Self task", "assigned_to_id": str(self.member_membership.id),
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+
+    def test_member_cannot_create_a_task_for_someone_else(self):
+        self.as_user(self.member)
+        response = self.client.post(self.list_url(), {
+            "title": "For co", "assigned_to_id": str(self.co_membership.id),
+        }, format="json")
+        self.assertDenied(response)
+
+    def test_member_updates_only_their_own_tasks(self):
+        self.as_user(self.member)
+        self.assertEqual(
+            self.client.patch(self.detail_url(self.mine), {"is_completed": True}, format="json").status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertDenied(self.client.patch(self.detail_url(self.theirs), {"is_completed": True}, format="json"))
+        self.assertDenied(self.client.delete(self.detail_url(self.theirs)))
+        self.theirs.refresh_from_db()
+        self.assertFalse(self.theirs.is_completed)
+
+    def test_outsiders_cannot_write(self):
+        for role in ("pending", "stranger", "anonymous"):
+            with self.subTest(role=role):
+                self.as_user(self.users[role])
+                self.assertDenied(self.client.post(self.list_url(), {"title": "x"}, format="json"))
+                self.assertDenied(self.client.delete(self.detail_url(self.mine)))
+        self.assertTrue(ChecklistItem.objects.filter(id=self.mine.id).exists())
+
+    def test_cannot_assign_to_a_pending_member(self):
+        self.as_user(self.owner)
+        response = self.client.post(self.list_url(), {
+            "title": "x", "assigned_to_id": str(self.pending_membership.id),
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

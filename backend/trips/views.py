@@ -1,19 +1,26 @@
 from rest_framework import status, generics
+from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
-from django.db.models import Q
+from django.db.models import Q, Avg, Count, Exists, OuterRef, Subquery, Value, BooleanField, CharField, IntegerField, FloatField
+from django.db.models.functions import Coalesce
+from django.utils.dateparse import parse_date
 from django.contrib.auth import get_user_model
 from django.db import models
 from django.contrib.auth.tokens import default_token_generator
 
-from .models import Trip, TripStatus, MemberStatus, TripMember, Tag
-from .serializers import TripSerializer, TripMemberSerializer, TagSerializer
+from .models import Trip, TripStatus, MemberStatus, TripMember, Tag, SavedTrip, TripReview
+from .serializers import TripSerializer, TripMemberSerializer, TagSerializer, TripCoverSerializer, TripReviewSerializer
 from .permissions import IsTripAccessible, IsMemberAccessible
+from backend.permissions import IsStatisticAccessible
+from .services import duplicate_trip
 from expenses.models import ExpenseSplit
 from itineraries.models import ItineraryItem
 from checklist.models import ChecklistItem
 from datetime import timedelta
+from backend.images import delete_replaced_file
 from backend.services import send_templated_email
 from django.conf import settings
 
@@ -26,7 +33,7 @@ class TripViewSet(ModelViewSet):
     serializer_class = TripSerializer
     
     def get_permissions(self):
-        if self.action in ['list', 'retrieve']:
+        if self.action in ['list', 'retrieve'] or (self.action == 'reviews' and self.request.method == 'GET'):
             permission_classes = [IsTripAccessible]
         else:
             permission_classes = [IsAuthenticated, IsTripAccessible]
@@ -34,10 +41,22 @@ class TripViewSet(ModelViewSet):
 
     def get_queryset(self):
         qs = Trip.objects.select_related('owner').prefetch_related('trip_members__user').all()
+        qs = self._annotate(qs)
         
         if self.action == "list":
             is_public = self.request.query_params.get("is_public")
-            if not self.request.user.is_authenticated or is_public:
+            saved = self.request.query_params.get("saved", "").lower() in ("true", "1")
+            if saved:
+                # Bookmarked trips the user can still read.
+                user = self.request.user
+                if not user.is_authenticated:
+                    return qs.none()
+                qs = qs.filter(saves__user=user).filter(
+                    Q(is_public=True) |
+                    Q(owner=user) |
+                    Q(trip_members__user=user, trip_members__status=MemberStatus.ACCEPTED)
+                ).exclude(status=TripStatus.DELETED).distinct()
+            elif not self.request.user.is_authenticated or is_public:
                 qs = qs.filter(is_public=True).exclude(status=TripStatus.DELETED).exclude(status=TripStatus.CANCELLED)
             else:
                 user = self.request.user
@@ -64,6 +83,37 @@ class TripViewSet(ModelViewSet):
                 qs = qs.filter(Q(title__icontains=search) | Q(destination__icontains=search) | Q(tags__name__icontains=search)).distinct()
 
         return qs
+
+    def _annotate(self, qs):
+        return self._annotate_reviews(self._annotate_saves(qs))
+
+    def _annotate_reviews(self, qs):
+        """Annotate `rating_avg`, `reviews_count`, `my_rating` and `my_comment` (read by TripSerializer)."""
+        reviews = TripReview.objects.filter(trip=OuterRef('pk')).order_by().values('trip')
+        qs = qs.annotate(
+            rating_avg=Subquery(reviews.annotate(a=Avg('rating')).values('a'), output_field=FloatField()),
+            reviews_count=Coalesce(Subquery(reviews.annotate(c=Count('id')).values('c')), 0),
+        )
+        user = self.request.user
+        if user.is_authenticated:
+            mine = TripReview.objects.filter(trip=OuterRef('pk'), user=user)
+            return qs.annotate(
+                my_rating=Subquery(mine.values('rating')[:1]),
+                my_comment=Subquery(mine.values('comment')[:1]),
+            )
+        return qs.annotate(
+            my_rating=Value(None, output_field=IntegerField()),
+            my_comment=Value(None, output_field=CharField()),
+        )
+
+    def _annotate_saves(self, qs):
+        """Annotate `saves_count` and `is_saved` (read by TripSerializer) to avoid N+1 queries."""
+        saves = SavedTrip.objects.filter(trip=OuterRef('pk')).order_by().values('trip').annotate(c=Count('id')).values('c')
+        qs = qs.annotate(saves_count=Coalesce(Subquery(saves), 0))
+        user = self.request.user
+        if user.is_authenticated:
+            return qs.annotate(is_saved=Exists(SavedTrip.objects.filter(trip=OuterRef('pk'), user=user)))
+        return qs.annotate(is_saved=Value(False, output_field=BooleanField()))
     
     def destroy(self, request, *args, **kwargs):
         trip = self.get_object()
@@ -72,6 +122,97 @@ class TripViewSet(ModelViewSet):
         trip.status = TripStatus.DELETED
         trip.save()
         return Response(status=204)
+
+    def get_throttles(self):
+        if self.action == 'cover' and self.request.method == 'PUT':
+            self.throttle_scope = 'uploads'
+        return super().get_throttles()
+
+    @action(detail=True, methods=['post'], url_path='duplicate')
+    def duplicate(self, request, pk=None):
+        """Copy a readable trip (own or public) into a new private trip owned by the requester."""
+        source = self.get_object()
+
+        title = request.data.get('title') or None
+        if title is not None:
+            title = str(title).strip()[:255] or None
+
+        start_date = None
+        raw_start_date = request.data.get('start_date')
+        if raw_start_date:
+            try:
+                start_date = parse_date(str(raw_start_date))
+            except ValueError:
+                start_date = None
+            if start_date is None:
+                return Response({"start_date": ["Invalid date format, expected YYYY-MM-DD."]}, status=status.HTTP_400_BAD_REQUEST)
+
+        trip = duplicate_trip(source, request.user, title=title, start_date=start_date)
+        trip = self._annotate(Trip.objects.filter(pk=trip.pk)).get()
+        return Response(TripSerializer(trip, context=self.get_serializer_context()).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post', 'delete'], url_path='bookmark')
+    def bookmark(self, request, pk=None):
+        """Save (POST, idempotent) or unsave (DELETE) a trip for the requester."""
+        trip = self.get_object()
+        if request.method == 'DELETE':
+            SavedTrip.objects.filter(user=request.user, trip=trip).delete()
+            is_saved, response_status = False, status.HTTP_200_OK
+        else:
+            _, created = SavedTrip.objects.get_or_create(user=request.user, trip=trip)
+            is_saved = True
+            response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response({
+            "is_saved": is_saved,
+            "saves_count": SavedTrip.objects.filter(trip=trip).count(),
+        }, status=response_status)
+
+    @action(detail=True, methods=['get', 'post'], url_path='reviews')
+    def reviews(self, request, pk=None):
+        """List a readable trip's reviews (GET) or upsert the requester's own review (POST)."""
+        trip = self.get_object()
+        if request.method == 'GET':
+            reviews = trip.reviews.select_related('user').order_by('-created_at')
+            return Response(TripReviewSerializer(reviews, many=True, context=self.get_serializer_context()).data)
+
+        if trip.owner_id == request.user.pk:
+            return Response({"detail": "You cannot review your own trip."}, status=status.HTTP_403_FORBIDDEN)
+        is_member = trip.trip_members.filter(user=request.user, status=MemberStatus.ACCEPTED).exists()
+        if not (trip.is_public or is_member):
+            return Response({"detail": "Only members can review a private trip."}, status=status.HTTP_403_FORBIDDEN)
+
+        existing = TripReview.objects.filter(trip=trip, user=request.user).first()
+        serializer = TripReviewSerializer(existing, data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        review = serializer.save(trip=trip, user=request.user)
+        return Response(
+            TripReviewSerializer(review, context=self.get_serializer_context()).data,
+            status=status.HTTP_200_OK if existing else status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=['delete'], url_path='reviews/mine', url_name='reviews-mine')
+    def my_review(self, request, pk=None):
+        """Delete the requester's review of the trip (idempotent)."""
+        trip = self.get_object()
+        TripReview.objects.filter(trip=trip, user=request.user).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['put', 'delete'], url_path='cover', parser_classes=[MultiPartParser, FormParser])
+    def cover(self, request, pk=None):
+        """Upload (PUT, multipart `cover_image`) or remove (DELETE) the trip's cover image."""
+        trip = self.get_object()
+        old_cover = trip.cover_image
+
+        if request.method == 'DELETE':
+            trip.cover_image = None
+            trip.save(update_fields=['cover_image', 'updated_at'])
+        else:
+            serializer = TripCoverSerializer(trip, data=request.data)
+            serializer.is_valid(raise_exception=True)
+            trip = serializer.save()
+
+        delete_replaced_file(old_cover, trip.cover_image.name)
+        return Response(TripSerializer(trip, context=self.get_serializer_context()).data)
     
 class TripMemberViewSet(ModelViewSet):
     """
@@ -174,7 +315,9 @@ class TripMemberStatisticsView(generics.RetrieveAPIView):
     """
     View to get statistics of trip members by their status
     """
-    permission_classes = [IsAuthenticated, IsTripAccessible]
+    # IsTripAccessible only has object-level rules, which a plain get() never
+    # triggers; IsStatisticAccessible checks the trip from the URL.
+    permission_classes = [IsAuthenticated, IsStatisticAccessible]
 
     def get(self, request, trip_id=None):
         total = TripMember.objects.filter(trip_id=trip_id).count()
@@ -210,7 +353,7 @@ class TripItinerarySummaryView(generics.RetrieveAPIView):
     """
     View to get itinerary summary for a trip
     """
-    permission_classes = [IsTripAccessible]
+    permission_classes = [IsStatisticAccessible]
     queryset = Trip.objects.all()
 
     def get(self, request, trip_id=None):

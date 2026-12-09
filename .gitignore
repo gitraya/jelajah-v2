@@ -1,4 +1,5 @@
 # Python
+.venv
 venv/
 __pycache__/
 *.pyc
@@ -10,10 +11,10 @@ __pycache__/
 media/
 
 # Node / React
-frontend/node_modules/
-frontend/dist/
-frontend/.vite/
-frontend/.env
+node_modules/
+dist/
+.vite/
+.env
 
 # System
 .DS_Store
