@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import anthropic
 import httpx
+import openai
 import pydantic
 from django.conf import settings
 from google import genai
@@ -274,11 +275,7 @@ def call_openai(messages):
         client_kwargs['base_url'] = settings.OPENAI_BASE_URL
 
     try:
-        import openai
         client = openai.OpenAI(**client_kwargs)
-    except ImportError:
-        logger.error("Planner: openai package not installed")
-        raise PlannerError(502, "The AI planner is not configured correctly. Please contact support.")
     except Exception as exc:
         logger.error("Planner: failed to create OpenAI client: %s", exc)
         raise PlannerError(502, "The AI planner is unavailable right now. Please try again later.")

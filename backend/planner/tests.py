@@ -97,8 +97,8 @@ class CleanDraftTests(TestCase):
         self.assertEqual(cleaned["days"][1]["date"], (start + timedelta(days=1)).isoformat())
 
 
-# Claude-path tests: pin Gemini off so a real GEMINI_API_KEY in the env never leaks in.
-@override_settings(GEMINI_API_KEY="")
+# Keep unrelated providers disabled so local API keys never leak into these tests.
+@override_settings(GEMINI_API_KEY="", OPENAI_API_KEY="")
 class PlannerItineraryTests(APITestCase):
     """POST /api/planner/itinerary/"""
 
@@ -218,7 +218,7 @@ class PlannerItineraryTests(APITestCase):
         client_cls.return_value.beta.messages.parse.assert_not_called()
 
 
-@override_settings(GEMINI_API_KEY="")
+@override_settings(GEMINI_API_KEY="", OPENAI_API_KEY="")
 class PlannerSaveTests(APITestCase):
     """POST /api/planner/itinerary/save/"""
 
@@ -316,7 +316,7 @@ def gemini_response(reply="Here's a 2-day Osaka plan, about Rp 210.000 per perso
     )
 
 
-@override_settings(GEMINI_API_KEY="gemini-key", GEMINI_MODEL="gemini-3.8-flash", ANTHROPIC_API_KEY="", AI_PROVIDER="gemini")
+@override_settings(GEMINI_API_KEY="gemini-key", GEMINI_MODEL="gemini-3.8-flash", ANTHROPIC_API_KEY="", OPENAI_API_KEY="", AI_PROVIDER="gemini")
 class GeminiPlannerTests(APITestCase):
     def setUp(self):
         cache.clear()
@@ -438,7 +438,7 @@ class GeminiPlannerTests(APITestCase):
         client_cls.assert_not_called()
 
 
-@override_settings(OPENAI_API_KEY="openai-key", GEMINI_API_KEY="", ANTHROPIC_API_KEY="", AI_PROVIDER="openai")
+@override_settings(OPENAI_API_KEY="openai-key", OPENAI_MODEL="gpt-4o-mini", GEMINI_API_KEY="", ANTHROPIC_API_KEY="", AI_PROVIDER="openai")
 class OpenAIPlannerTests(APITestCase):
     def setUp(self):
         cache.clear()
@@ -473,8 +473,9 @@ class OpenAIPlannerTests(APITestCase):
     @patch("planner.services.openai.OpenAI")
     def test_rate_limit_returns_502(self, openai_cls):
         client = openai_cls.return_value
+        request = httpx2.Request("POST", "https://api.openai.com/v1/chat/completions")
         client.chat.completions.create.side_effect = openai.RateLimitError(
-            "rate limited", response=SimpleNamespace(status_code=429), body=None
+            "rate limited", response=httpx2.Response(429, request=request), body=None
         )
         resp = self.client.post(self.url, self.body, format="json")
         self.assertEqual(resp.status_code, status.HTTP_502_BAD_GATEWAY)
@@ -483,8 +484,9 @@ class OpenAIPlannerTests(APITestCase):
     @patch("planner.services.openai.OpenAI")
     def test_upstream_error_returns_502(self, openai_cls):
         client = openai_cls.return_value
+        request = httpx2.Request("POST", "https://api.openai.com/v1/chat/completions")
         client.chat.completions.create.side_effect = openai.APIStatusError(
-            "server error", response=SimpleNamespace(status_code=500), body=None
+            "server error", response=httpx2.Response(500, request=request), body=None
         )
         resp = self.client.post(self.url, self.body, format="json")
         self.assertEqual(resp.status_code, status.HTTP_502_BAD_GATEWAY)
@@ -498,12 +500,13 @@ class OpenAIPlannerTests(APITestCase):
         resp = self.client.post(self.url, self.body, format="json")
         self.assertEqual(resp.status_code, status.HTTP_502_BAD_GATEWAY)
 
-    @override_settings(OPENAI_API_KEY="", GEMINI_API_KEY="gemini-key", AI_PROVIDER="gemini")
+    @override_settings(OPENAI_API_KEY="openai-key", GEMINI_API_KEY="gemini-key", AI_PROVIDER="openai")
     @patch("planner.services.genai.Client")
     @patch("planner.services.openai.OpenAI")
     def test_fallback_to_gemini_when_openai_fails(self, openai_cls, gemini_cls):
+        request = httpx2.Request("POST", "https://api.openai.com/v1/chat/completions")
         openai_cls.return_value.chat.completions.create.side_effect = openai.APIStatusError(
-            "server error", response=SimpleNamespace(status_code=500), body=None
+            "server error", response=httpx2.Response(500, request=request), body=None
         )
         gemini_cls.return_value.models.generate_content.return_value = gemini_response()
 
@@ -518,7 +521,7 @@ class OpenAIPlannerTests(APITestCase):
         resp = self.client.post(self.url, self.body, format="json")
         self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
 
-    @override_settings(OPENAI_API_KEY="", GEMINI_API_KEY="", ANTHROPIC_API_KEY="", OPENAI_BASE_URL="http://custom:8000/v1")
+    @override_settings(OPENAI_API_KEY="openai-key", GEMINI_API_KEY="", ANTHROPIC_API_KEY="", OPENAI_BASE_URL="http://custom:8000/v1")
     @patch("planner.services.openai.OpenAI")
     def test_custom_base_url(self, openai_cls):
         client = openai_cls.return_value
@@ -529,4 +532,4 @@ class OpenAIPlannerTests(APITestCase):
         )
         resp = self.client.post(self.url, self.body, format="json")
         self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
-        openai_cls.assert_called_once_with(api_key="", base_url="http://custom:8000/v1")
+        openai_cls.assert_called_once_with(api_key="openai-key", base_url="http://custom:8000/v1")
