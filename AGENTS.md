@@ -3,19 +3,19 @@
 ## Project map
 
 - `backend/` is the Django REST Framework API and source of truth for data, permissions, and authentication.
-- `frontend/` is the production React app deployed to `jelajah.raya.bio`.
-- `frontend-v2/` is an in-progress redesign with real API wiring. CI typechecks and builds it, and it deploys via Coolify as a separate static site; it has no tests yet.
+- `frontend/` is the legacy V1 React app. It is frozen and no longer maintained.
+- `frontend-v2/` is the active frontend and the only frontend that may be changed. It has real API wiring, CI typechecks and builds it, and it deploys via Coolify as a separate static site; it has no tests yet.
 - `Trip` is the central domain object. It owns members and the itinerary, expenses, packing, and checklist data.
 
 ## Working rules
 
 - Before changing a feature, trace its API, domain context, and UI together. Keep backend permissions and frontend role assumptions aligned.
 - Preserve the existing domain boundaries. Put cross-domain behavior in shared infrastructure only when more than one domain owns it.
-- In the frontends, follow the patterns already used in the target app. V1 API calls go through `frontend/src/lib/utils.js`; V2 calls go through `frontend-v2/src/hooks/useApi.ts` and use adapters for UI-specific data shapes.
-- Keep mirrored enums and labels aligned with backend `TextChoices`: frontend v1 `src/configs/`, frontend v2 `src/config/index.ts`.
+- **Frontend scope:** Treat `frontend/` as frozen reference code. Do not edit its source, tests, dependencies, or configuration. All frontend changes belong in `frontend-v2/`; use its `src/hooks/useApi.ts` and adapters for UI-specific data shapes.
+- Keep V2 enums and labels aligned with backend `TextChoices` in `frontend-v2/src/config/index.ts`.
 - Authentication uses JWT in HTTP-only cookies. Keep requests credentialed and preserve the existing refresh flow; do not move tokens into browser storage.
 - Treat trip membership status and role checks as security boundaries. Enforce access in the backend, not only by hiding frontend controls.
-- Keep changes scoped to the requested app/version. Do not assume the V2 redesign replaces production V1.
+- Keep changes scoped to the requested backend domain or `frontend-v2/`. If a task appears to require changing frozen V1, explain the blocker and ask before proceeding.
 
 ## Project references
 

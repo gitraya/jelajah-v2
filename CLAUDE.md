@@ -9,8 +9,12 @@ Jelajah is a collaborative travel-planning app (CS50W final project): Django RES
 ## Repository layout
 
 - `backend/` — Django REST Framework API (the source of truth for data and auth).
-- `frontend/` — The **active, production** React SPA (React 19 + Vite + Tailwind v4). This is the app deployed to `jelajah.raya.bio` and referenced throughout `README.md`.
-- `frontend-v2/` — A **work-in-progress** redesign originally exported from Figma Make (React 18, MUI + shadcn/Radix, TypeScript, `react-router` v7). It has real backend wiring (axios + the same domain contexts as v1) and a strict `tsconfig.json` that CI typechecks, but still **no tests and no lint**. It deploys via Coolify as its own static site (`jelajah-frontend-v2`) alongside v1; it does not replace v1.
+- `frontend/` — The legacy V1 React SPA (React 19 + Vite + Tailwind v4), still deployed at `jelajah.raya.bio` but frozen and no longer maintained. Treat it as reference-only; do not modify it.
+- `frontend-v2/` — The active and only maintained frontend, originally exported from Figma Make (React 18, MUI + shadcn/Radix, TypeScript, `react-router` v7). It has real backend wiring (axios + domain contexts) and a strict `tsconfig.json` that CI typechecks, but still **no tests and no lint**. It deploys via Coolify as its own static site (`jelajah-frontend-v2`). All frontend changes must go here.
+
+## Frontend scope policy
+
+`frontend/` is frozen legacy code. Do not change its source, tests, dependencies, or configuration, and do not port V2 changes back to it. Make all frontend work in `frontend-v2/`. If a task appears to require a V1 change, describe the blocker and ask before proceeding.
 
 ## Commands
 
@@ -22,7 +26,7 @@ Jelajah is a collaborative travel-planning app (CS50W final project): Django RES
 - Single app / test: `python manage.py test trips` or `python manage.py test trips.tests.TestClass.test_method`
 - Create superuser: `python manage.py createsuperuser`
 
-### Frontend v1 (`cd frontend`)
+### Legacy frontend v1 (frozen; commands retained for reference)
 - Dev (vite + eslint watch): `npm run dev` (port 5173)
 - Build: `npm run build`
 - Lint: `npm run lint`
@@ -57,9 +61,9 @@ Jelajah is a collaborative travel-planning app (CS50W final project): Django RES
 - **Expense splitting.** `Expense` splits across members via the `ExpenseSplit` through model. Serializers validate that split amounts sum to the expense total; creation uses atomic transactions so a partial failure rolls back.
 - **Sign in with Google.** `django-allauth` (socialaccount only — its own login/signup views are never routed, and `django.contrib.sites` is not used) verifies the Google identity the SPA posts to `/api/auth/google/`, as either a `code` (popup flow; the view redeems it at Google with `redirect_uri=postmessage`) or a `credential` ID token; `GoogleAuthView` then issues the project's usual JWT cookies. The Google app credentials come from env via `SOCIALACCOUNT_PROVIDERS`, not a DB `SocialApp`. A Google identity whose email already has an account is linked to it; otherwise a passwordless user is created.
 - **Invitation flow.** Inviting an email with no account triggers a set-password email with a tokenized link (`/api/auth/set-password/<user_id>/<token>/`).
-- **Forgot password.** `POST /api/auth/password-reset/` (scoped throttle `password_reset`) emails a `FRONTEND_URL/reset-password/<user_id>/<token>` link and answers identically whether or not the email exists. The link is confirmed through the same `set-password/` endpoint as invitations, which enforces the registration password rules (`users/serializers.py:check_password_strength`) and blacklists the user's outstanding refresh tokens. Both frontends route `/forgot-password` and `/reset-password/:userId/:token` (the latter reuses `SetPassword` with `mode="reset"`), since `FRONTEND_URL` points at whichever one is production.
+- **Forgot password.** `POST /api/auth/password-reset/` (scoped throttle `password_reset`) emails a `FRONTEND_URL/reset-password/<user_id>/<token>` link and answers identically whether or not the email exists. The link is confirmed through the same `set-password/` endpoint as invitations, which enforces the registration password rules (`users/serializers.py:check_password_strength`) and blacklists the user's outstanding refresh tokens. The maintained V2 frontend routes `/forgot-password` and `/reset-password/:userId/:token`; V1's equivalent routes are legacy reference only.
 
-## Frontend v1 architecture
+## Legacy frontend v1 architecture (reference only; do not modify)
 
 - **State via Context API**, one provider per domain: `AuthContext`, `TripsContext`, `TripContext`, `MembersContext`, `ItinerariesContext`, `ExpensesContext`, `ChecklistContext`, `PackingItemsContext`, `TagsContext` (in `src/contexts/`).
 - **API access** goes through helpers in `src/lib/utils.js`, which set `axios.defaults.baseURL = VITE_BACKEND_URL` and `withCredentials = true` (required for the HTTP-only auth cookies). Use these helpers rather than calling axios directly.
@@ -68,7 +72,7 @@ Jelajah is a collaborative travel-planning app (CS50W final project): Django RES
 
 ## Frontend v2 architecture
 
-Mirrors v1's domain model deliberately — port patterns from `frontend/` rather than inventing new ones.
+Uses the same domain model as the backend. Follow V2's existing patterns; do not copy changes into frozen V1.
 
 - **Two component worlds.** `src/app/components/` holds the Figma-generated screens (`DesktopTrips`, `DesktopTripDetail`, `DesktopExplore`, `DesktopAIBuilder`, `Onboarding`, …) plus `components/ui/` (shadcn/Radix primitives); `src/components/layouts/` holds hand-written `AppShell` / `ProtectedLayout`. `src/pages/` holds hand-written auth pages. Figma-generated code also lives in `src/imports/` and uses a `figma:asset/*` import scheme resolved by a custom Vite plugin to `src/assets/`.
 - **`src/app/App.tsx` is the wiring seam**: routes, and the provider nesting (`AuthProvider` → `TripsProvider` around the shell; the per-trip providers `TripProvider`/`MembersProvider`/`ItinerariesProvider`/`ExpensesProvider`/`ChecklistProvider`/`PackingItemsProvider` wrap only the trip-detail route). Small adapter components here bridge the generated screens' callback props (`onSave`, `onBack`, `onPlanIt`) to router navigation.
