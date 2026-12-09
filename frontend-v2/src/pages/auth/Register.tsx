@@ -1,4 +1,4 @@
-import { ArrowLeft, Check, Eye, EyeOff, Globe } from "lucide-react";
+import { ArrowLeft, Check, Eye, EyeOff, Compass } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -58,11 +58,12 @@ export default function Register() {
 
       if (errorMessage === MUST_SET_PASSWORD_MESSAGE) {
         toast.error(
-          "Please set your password to activate your account. Redirecting..."
+          "Please set your password to activate your account. Redirecting...",
         );
         setTimeout(() => {
           navigate(
-            "/resend-set-password-email?email=" + encodeURIComponent(data.email)
+            "/resend-set-password-email?email=" +
+              encodeURIComponent(data.email),
           );
         }, 3000);
       }
@@ -102,7 +103,7 @@ export default function Register() {
             Back to Browse
           </Link>
           <div className="flex items-center justify-center gap-2 mb-2">
-            <Globe className="w-8 h-8 text-primary" />
+            <Compass className="w-8 h-8 text-primary" />
             <h1 className="text-2xl font-bold">Jelajah</h1>
           </div>
           <p className="text-muted-foreground">

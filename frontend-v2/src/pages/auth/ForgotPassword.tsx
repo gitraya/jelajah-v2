@@ -1,4 +1,4 @@
-import { ArrowLeft, Globe, Mail } from "lucide-react";
+import { ArrowLeft, Compass, Mail } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useSearchParams } from "react-router";
@@ -56,7 +56,7 @@ export default function ForgotPassword() {
             Back to Browse
           </Link>
           <div className="flex items-center justify-center gap-2 mb-2">
-            <Globe className="w-8 h-8 text-primary" />
+            <Compass className="w-8 h-8 text-primary" />
             <h1 className="text-2xl font-bold">Jelajah</h1>
           </div>
           <p className="text-muted-foreground">Forgot your password?</p>
@@ -66,8 +66,8 @@ export default function ForgotPassword() {
           <CardHeader>
             <CardTitle>Reset Password</CardTitle>
             <CardDescription>
-              Enter your account email and we'll send you a link to choose a
-              new password
+              Enter your account email and we'll send you a link to choose a new
+              password
             </CardDescription>
           </CardHeader>
           <CardContent>

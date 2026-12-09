@@ -1,4 +1,4 @@
-import { ArrowLeft, Eye, EyeOff, Globe } from "lucide-react";
+import { ArrowLeft, Eye, EyeOff, Compass } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useNavigate, useParams } from "react-router";
@@ -98,7 +98,7 @@ export default function SetPassword({
             Back to Browse
           </Link>
           <div className="flex items-center justify-center gap-2 mb-2">
-            <Globe className="w-8 h-8 text-primary" />
+            <Compass className="w-8 h-8 text-primary" />
             <h1 className="text-2xl font-bold">Jelajah</h1>
           </div>
           <p className="text-muted-foreground">{copy.subtitle}</p>

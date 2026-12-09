@@ -65,7 +65,7 @@ Pasang dependensi dan jalankan Vite:
 ```bash
 cd frontend-v2
 npm ci
-npm run dev
+npm run dev -- --host 0.0.0.0 --port 5174
 ```
 
 Buka `http://localhost:5174`.
