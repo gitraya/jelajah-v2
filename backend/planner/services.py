@@ -1,4 +1,4 @@
-"""Jelajah AI trip planner: drafting with Gemini or Claude, cleaning, and saving drafts as trips."""
+"""Jelajah AI trip planner: drafting with Gemini, Claude, or OpenAI-compatible, cleaning, and saving drafts as trips."""
 import json
 import logging
 import re
@@ -18,6 +18,10 @@ from django.db import transaction
 from django.utils import timezone
 
 from itineraries.models import ItineraryItem, ItineraryType
+from expenses.models import Expense, ExpenseCategory
+from packing.models import PackingCategory, PackingItem
+from checklist.models import ChecklistItem
+from trips.models import TripMember
 from trips.models import TripStatus
 from trips.services import create_trip_for_owner
 
@@ -39,6 +43,7 @@ Rules for the draft:
 - If the traveler gave no dates, pick sensible dates in the future relative to the "Today's date" line in the latest message. Dates use YYYY-MM-DD. Day N's date is start_date + (N - 1) days, and end_date is the last day's date.
 - If the traveler gave no group size, assume 2 travelers.
 - Plan 3 to 6 stops per day, in chronological order, with times as 24-hour HH:MM. Leave realistic travel time between stops.
+- Also create a practical group expense estimate that covers the whole trip (lodging, transport, food, activities as applicable), a destination and season-appropriate packing list, and actionable pre/during/post-trip checklist items. Expense amounts are total IDR for the whole group; keep them as category estimates rather than one expense per itinerary stop.
 - Each stop's `type` MUST be exactly one of the allowed stop types listed in the latest message.
 - `description` is one short line (what to do or eat there); `address` is a real, findable address or area; `estimated_time` is a short duration such as "2 hours".
 - Only include a `booking_url` when it is the well-known official website of that exact place, hotel or attraction. Otherwise use an empty string. Never invent or guess URLs.
@@ -47,7 +52,7 @@ Rules for the draft:
 
 Rules for the reply:
 - 1 to 3 friendly sentences summarizing what you planned or changed, including the approximate total cost per person in IDR.
-- Do not repeat the whole itinerary in the reply; the app shows the draft separately."""
+- Do not repeat the whole itinerary in the draft; the app shows the draft separately."""
 
 
 class PlannerError(Exception):
@@ -59,13 +64,15 @@ class PlannerError(Exception):
         self.detail = detail
 
 
-PROVIDERS = ('gemini', 'claude')
+PROVIDERS = ('gemini', 'claude', 'openai')
 
 
 def _has_key(provider):
     if provider == 'gemini':
         return bool(settings.GEMINI_API_KEY)
-    return bool(settings.ANTHROPIC_API_KEY)
+    if provider == 'claude':
+        return bool(settings.ANTHROPIC_API_KEY)
+    return bool(settings.OPENAI_API_KEY)
 
 
 def configured_providers():
@@ -118,6 +125,16 @@ def draft_to_json(draft):
             }
             for day in draft['days']
         ],
+        'expenses': [
+            {**item, 'amount': str(item.get('amount') or 0),
+             'date': item['date'].isoformat() if item.get('date') else ''}
+            for item in draft.get('expenses', [])
+        ],
+        'packing_items': draft.get('packing_items', []),
+        'checklist_items': [
+            {**item, 'due_date': item['due_date'].isoformat() if item.get('due_date') else ''}
+            for item in draft.get('checklist_items', [])
+        ],
     }
 
 
@@ -141,6 +158,16 @@ def build_messages(messages, draft, type_names, today):
     parts.append(f"Today's date: {today.isoformat()}")
     merged[-1]['content'] = '\n\n'.join(parts)
     return merged
+
+
+def build_openai_messages(messages):
+    """Convert internal message format to OpenAI chat completion format."""
+    return [
+        {'role': 'system', 'content': SYSTEM_PROMPT}
+    ] + [
+        {'role': message['role'], 'content': message['content']}
+        for message in messages
+    ]
 
 
 def call_claude(messages):
@@ -239,7 +266,61 @@ def call_gemini(messages):
         raise PlannerError(502, "The AI planner returned an invalid plan. Please try again.")
 
 
-_CALLERS = {'gemini': call_gemini, 'claude': call_claude}
+def call_openai(messages):
+    """Ask OpenAI-compatible API for a PlannerResponse; raise PlannerError on failure."""
+    # Build client with optional custom base URL
+    client_kwargs = {'api_key': settings.OPENAI_API_KEY}
+    if settings.OPENAI_BASE_URL:
+        client_kwargs['base_url'] = settings.OPENAI_BASE_URL
+
+    try:
+        import openai
+        client = openai.OpenAI(**client_kwargs)
+    except ImportError:
+        logger.error("Planner: openai package not installed")
+        raise PlannerError(502, "The AI planner is not configured correctly. Please contact support.")
+    except Exception as exc:
+        logger.error("Planner: failed to create OpenAI client: %s", exc)
+        raise PlannerError(502, "The AI planner is unavailable right now. Please try again later.")
+
+    openai_messages = build_openai_messages(messages)
+
+    try:
+        # Use structured output if supported (OpenAI API 1.0+ with response_format)
+        # Otherwise fall back to JSON mode
+        response = client.chat.completions.create(
+            model=settings.OPENAI_MODEL,
+            messages=openai_messages,
+            response_format={"type": "json_object"},
+            max_tokens=16000,
+            temperature=0.7,
+        )
+    except openai.RateLimitError:
+        logger.warning("Planner: OpenAI API rate limited")
+        raise PlannerError(502, "The AI planner is busy right now. Please try again in a moment.")
+    except openai.APIStatusError as exc:
+        logger.error("Planner: OpenAI API error %s: %s", exc.status_code, exc.message)
+        raise PlannerError(502, "The AI planner is unavailable right now. Please try again later.")
+    except openai.APIConnectionError:
+        logger.error("Planner: could not reach the OpenAI API")
+        raise PlannerError(502, "Could not reach the AI planner. Please try again later.")
+    except Exception as exc:
+        logger.error("Planner: OpenAI unexpected error: %s", exc)
+        raise PlannerError(502, "The AI planner encountered an error. Please try again later.")
+
+    content = response.choices[0].message.content if response.choices else None
+    if not content:
+        logger.error("Planner: OpenAI returned empty response")
+        raise PlannerError(502, "The AI planner returned an incomplete plan. Please try a shorter trip or try again.")
+
+    try:
+        return PlannerResponse.model_validate_json(content)
+    except pydantic.ValidationError:
+        logger.error("Planner: OpenAI returned an invalid draft")
+        raise PlannerError(502, "The AI planner returned an invalid plan. Please try again.")
+
+
+_CALLERS = {'gemini': call_gemini, 'claude': call_claude, 'openai': call_openai}
 
 
 def call_provider(messages):
@@ -366,16 +447,45 @@ def clean_draft(raw, type_names, today):
     except (TypeError, ValueError):
         travelers = 1
 
+    # Handle alternative field names that some models might use
+    destination = raw.get('destination') or raw.get('country') or ''
+    country_flag = raw.get('country_flag') or raw.get('country_flag_emoji') or ''
+    difficulty = raw.get('difficulty') or 'EASY'
+    if isinstance(difficulty, str):
+        difficulty = difficulty.upper()
+
     return {
         'title': (raw.get('title') or '').strip()[:255] or 'My Trip',
-        'destination': (raw.get('destination') or '').strip()[:255],
-        'country_flag': (raw.get('country_flag') or '').strip(),
+        'destination': destination.strip()[:255],
+        'country_flag': country_flag.strip(),
         'description': (raw.get('description') or '').strip()[:2000],
         'start_date': start_date.isoformat(),
         'end_date': end_date.isoformat(),
         'travelers': travelers,
-        'difficulty': raw.get('difficulty') or 'EASY',
+        'difficulty': difficulty,
         'days': cleaned_days,
+        'expenses': [
+            {'title': (item.get('title') or '').strip()[:100] or 'Trip expense',
+             'category': (item.get('category') or 'Other').strip()[:100],
+             'amount': _non_negative_int(item.get('amount')),
+             'date': _parse_date(item.get('date')).isoformat() if _parse_date(item.get('date')) else '',
+             'notes': (item.get('notes') or '').strip()[:2000]}
+            for item in raw.get('expenses', [])
+        ],
+        'packing_items': [
+            {'name': (item.get('name') or '').strip()[:100] or 'Packing item',
+             'category': (item.get('category') or 'Other').strip()[:100],
+             'quantity': max(1, _non_negative_int(item.get('quantity')))}
+            for item in raw.get('packing_items', [])
+        ],
+        'checklist_items': [
+            {'title': (item.get('title') or '').strip()[:255] or 'Trip task',
+             'description': (item.get('description') or '').strip()[:2000],
+             'category': item.get('category') if item.get('category') in ('PRE_TRIP', 'DURING_TRIP', 'POST_TRIP') else 'PRE_TRIP',
+             'priority': item.get('priority') if item.get('priority') in ('LOW', 'MEDIUM', 'HIGH') else 'MEDIUM',
+             'due_date': _parse_date(item.get('due_date')).isoformat() if _parse_date(item.get('due_date')) else ''}
+            for item in raw.get('checklist_items', [])
+        ],
     }
 
 
@@ -405,7 +515,8 @@ def save_draft(draft, owner):
         end_date=end_date,
         member_spots=travelers,
         duration=(end_date - start_date).days + 1,
-        budget=per_person * travelers,
+        budget=(sum((Decimal(item.get('amount') or 0) for item in draft.get('expenses', [])), Decimal('0'))
+                or per_person * travelers),
         difficulty=draft.get('difficulty'),
         status=TripStatus.PLANNING,
     )
@@ -428,4 +539,29 @@ def save_draft(draft, owner):
                 booking_url=clean_booking_url(stop.get('booking_url')),
             ))
     ItineraryItem.objects.bulk_create(items)
+
+    owner_member = TripMember.objects.get(trip=trip, user=owner)
+    expense_categories = {c.name.lower(): c for c in ExpenseCategory.objects.all()}
+    planned_expenses = []
+    for item in draft.get('expenses', []):
+        category = expense_categories.get((item.get('category') or '').lower()) or expense_categories.get('other')
+        planned_expenses.append(Expense(
+            trip=trip, title=item['title'][:100], amount=item.get('amount') or 0,
+            date=item.get('date') or start_date, notes=item.get('notes', ''),
+            category=category, paid_by=owner_member,
+        ))
+    Expense.objects.bulk_create(planned_expenses)
+
+    packing_categories = {c.name.lower(): c for c in PackingCategory.objects.all()}
+    PackingItem.objects.bulk_create([
+        PackingItem(trip=trip, name=item['name'][:100], quantity=item.get('quantity', 1),
+                    category=packing_categories.get((item.get('category') or '').lower()) or packing_categories.get('other'))
+        for item in draft.get('packing_items', [])
+    ])
+    ChecklistItem.objects.bulk_create([
+        ChecklistItem(trip=trip, title=item['title'][:255], description=item.get('description', ''),
+                      category=item.get('category', 'PRE_TRIP'), priority=item.get('priority', 'MEDIUM'),
+                      due_date=item.get('due_date') or None, position=index)
+        for index, item in enumerate(draft.get('checklist_items', []))
+    ])
     return trip

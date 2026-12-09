@@ -47,6 +47,15 @@ type DraftStop = {
   booking_url: string;
 };
 type DraftDay = { day: number; title: string; date: string; stops: DraftStop[] };
+type DraftExpense = { title: string; category: string; amount: number; date: string; notes: string };
+type DraftPackingItem = { name: string; category: string; quantity: number };
+type DraftChecklistItem = {
+  title: string;
+  description: string;
+  category: "PRE_TRIP" | "DURING_TRIP" | "POST_TRIP";
+  priority: "LOW" | "MEDIUM" | "HIGH";
+  due_date: string;
+};
 type Draft = {
   title: string;
   destination: string;
@@ -57,6 +66,9 @@ type Draft = {
   travelers: number;
   difficulty: string;
   days: DraftDay[];
+  expenses: DraftExpense[];
+  packing_items: DraftPackingItem[];
+  checklist_items: DraftChecklistItem[];
 };
 type ChatMessage = { role: "user" | "assistant"; content: string };
 type Status = "idle" | "loading" | "error" | "unconfigured";
@@ -82,7 +94,10 @@ const stopsOf = (draft: Draft | null) =>
   (draft?.days || []).reduce((n, d) => n + (d.stops || []).length, 0);
 
 const perPersonOf = (draft: Draft | null) =>
-  (draft?.days || []).reduce(
+  draft?.expenses?.length
+    ? draft.expenses.reduce((sum, expense) => sum + (Number(expense.amount) || 0), 0) /
+      Math.max(1, Number(draft.travelers) || 1)
+    : (draft?.days || []).reduce(
     (sum, d) =>
       sum + (d.stops || []).reduce((s, st) => s + (Number(st.cost) || 0), 0),
     0

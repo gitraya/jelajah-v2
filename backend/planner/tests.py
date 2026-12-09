@@ -6,6 +6,7 @@ from unittest.mock import patch
 import anthropic
 import httpx
 import httpx2
+import openai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from django.contrib.auth import get_user_model
@@ -435,3 +436,97 @@ class GeminiPlannerTests(APITestCase):
         resp = self.client.post(reverse("planner-save"), {"draft": make_draft()}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.data)
         client_cls.assert_not_called()
+
+
+@override_settings(OPENAI_API_KEY="openai-key", GEMINI_API_KEY="", ANTHROPIC_API_KEY="", AI_PROVIDER="openai")
+class OpenAIPlannerTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.user = User.objects.create_user(email="openai@example.com", password="testpass123")
+        self.client.force_authenticate(user=self.user)
+        self.url = reverse("planner-itinerary")
+        self.body = {"messages": [{"role": "user", "content": "3 days of food in Osaka for 2"}], "draft": None}
+
+    @patch("planner.services.openai.OpenAI")
+    def test_happy_path(self, openai_cls):
+        client = openai_cls.return_value
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=PlannerResponse.model_validate(
+                {"reply": "Here's a 2-day Osaka plan, about Rp 210.000 per person.", "draft": make_draft()}
+            ).model_dump_json()))]
+        )
+
+        resp = self.client.post(self.url, self.body, format="json")
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(resp.data["draft"]["title"], "Osaka Foodie")
+        client.chat.completions.create.assert_called_once()
+        kwargs = client.chat.completions.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], "gpt-4o-mini")
+        self.assertEqual(kwargs["response_format"], {"type": "json_object"})
+        # Check system prompt is included
+        messages = kwargs["messages"]
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn("Jelajah AI", messages[0]["content"])
+
+    @patch("planner.services.openai.OpenAI")
+    def test_rate_limit_returns_502(self, openai_cls):
+        client = openai_cls.return_value
+        client.chat.completions.create.side_effect = openai.RateLimitError(
+            "rate limited", response=SimpleNamespace(status_code=429), body=None
+        )
+        resp = self.client.post(self.url, self.body, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertIn("busy", resp.data["detail"].lower())
+
+    @patch("planner.services.openai.OpenAI")
+    def test_upstream_error_returns_502(self, openai_cls):
+        client = openai_cls.return_value
+        client.chat.completions.create.side_effect = openai.APIStatusError(
+            "server error", response=SimpleNamespace(status_code=500), body=None
+        )
+        resp = self.client.post(self.url, self.body, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_502_BAD_GATEWAY)
+
+    @patch("planner.services.openai.OpenAI")
+    def test_invalid_json_returns_502(self, openai_cls):
+        client = openai_cls.return_value
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="not valid json"))]
+        )
+        resp = self.client.post(self.url, self.body, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_502_BAD_GATEWAY)
+
+    @override_settings(OPENAI_API_KEY="", GEMINI_API_KEY="gemini-key", AI_PROVIDER="gemini")
+    @patch("planner.services.genai.Client")
+    @patch("planner.services.openai.OpenAI")
+    def test_fallback_to_gemini_when_openai_fails(self, openai_cls, gemini_cls):
+        openai_cls.return_value.chat.completions.create.side_effect = openai.APIStatusError(
+            "server error", response=SimpleNamespace(status_code=500), body=None
+        )
+        gemini_cls.return_value.models.generate_content.return_value = gemini_response()
+
+        resp = self.client.post(self.url, self.body, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        self.assertEqual(resp.data["draft"]["title"], "Osaka Foodie")
+        openai_cls.assert_called_once()
+        gemini_cls.assert_called_once()
+
+    @override_settings(OPENAI_API_KEY="", GEMINI_API_KEY="", ANTHROPIC_API_KEY="")
+    def test_503_when_no_provider_configured(self):
+        resp = self.client.post(self.url, self.body, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    @override_settings(OPENAI_API_KEY="", GEMINI_API_KEY="", ANTHROPIC_API_KEY="", OPENAI_BASE_URL="http://custom:8000/v1")
+    @patch("planner.services.openai.OpenAI")
+    def test_custom_base_url(self, openai_cls):
+        client = openai_cls.return_value
+        client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=PlannerResponse.model_validate(
+                {"reply": "Test", "draft": make_draft()}
+            ).model_dump_json()))]
+        )
+        resp = self.client.post(self.url, self.body, format="json")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK, resp.data)
+        openai_cls.assert_called_once_with(api_key="", base_url="http://custom:8000/v1")

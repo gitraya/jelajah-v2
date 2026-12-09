@@ -27,6 +27,28 @@ class DaySerializer(serializers.Serializer):
     stops = StopSerializer(many=True)
 
 
+class PlannedExpenseSerializer(serializers.Serializer):
+    title = serializers.CharField(max_length=100)
+    category = serializers.CharField(max_length=100, allow_blank=True, required=False, default='Other')
+    amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=0, required=False, default=0)
+    date = serializers.DateField(required=False, allow_null=True, default=None)
+    notes = serializers.CharField(allow_blank=True, required=False, default='', max_length=2000)
+
+
+class PlannedPackingItemSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=100)
+    category = serializers.CharField(max_length=100, allow_blank=True, required=False, default='Other')
+    quantity = serializers.IntegerField(min_value=1, required=False, default=1)
+
+
+class PlannedChecklistItemSerializer(serializers.Serializer):
+    title = serializers.CharField(max_length=255)
+    description = serializers.CharField(allow_blank=True, required=False, default='', max_length=2000)
+    category = serializers.ChoiceField(choices=['PRE_TRIP', 'DURING_TRIP', 'POST_TRIP'], required=False, default='PRE_TRIP')
+    priority = serializers.ChoiceField(choices=['LOW', 'MEDIUM', 'HIGH'], required=False, default='MEDIUM')
+    due_date = serializers.DateField(required=False, allow_null=True, default=None)
+
+
 class DraftSerializer(serializers.Serializer):
     title = serializers.CharField(max_length=255)
     destination = serializers.CharField(max_length=255)
@@ -37,6 +59,9 @@ class DraftSerializer(serializers.Serializer):
     travelers = serializers.IntegerField(min_value=1, required=False, default=1)
     difficulty = serializers.ChoiceField(choices=TripDifficulty.choices, required=False, default=TripDifficulty.EASY)
     days = DaySerializer(many=True)
+    expenses = PlannedExpenseSerializer(many=True, required=False, default=list)
+    packing_items = PlannedPackingItemSerializer(many=True, required=False, default=list)
+    checklist_items = PlannedChecklistItemSerializer(many=True, required=False, default=list)
 
     def validate(self, attrs):
         start_date, end_date = attrs['start_date'], attrs['end_date']
